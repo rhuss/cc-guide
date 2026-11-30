@@ -1089,3 +1089,123 @@ def test_in_repo_guide_does_not_require_local_inputs(tmp_path):
     (root / "inputs.yaml").write_text(yaml.safe_dump({"inputs": [
         {"id": "call-1", "kind": "notes", "location": str(tmp_path / "acme.txt"), "confidential": True}]}))
     guidecfg.load_inputs(root)
+
+
+# --- findings file with a cluster plan (specs/009-upstream-finding-clusters, T008) ---------
+
+
+def plan_finding(n: int, source: str = "mini", status: str = "reverified", **extra) -> dict:
+    return {"id": f"UF-{n}", "source": source, "kind": "doc-drift",
+            "locations": [{"ref": "README.md:8", "quote": "port 8080"}],
+            "summary": f"s{n}", "evidence": "e", "status": status, **extra}
+
+
+def plan_cluster(cid: str, members: list[str], source: str = "mini", status: str = "planned", **extra) -> dict:
+    return {"id": cid, "source": source, "title": f"T {cid}", "rationale": "Same cause.",
+            "status": status, "findings": list(members), **extra}
+
+
+def plan_doc(findings: list[dict], clusters: list[dict] = (), excluded: list[str] = ()) -> dict:
+    return {"findings": list(findings), "clusters": list(clusters), "excluded": list(excluded)}
+
+
+def test_findings_file_round_trip_keeps_plan_and_unknown_keys(tmp_path):
+    root = tmp_path / "g"
+    (root / "findings").mkdir(parents=True)
+    original = ("# my header\n" + yaml.safe_dump({
+        "findings": [plan_finding(1), plan_finding(2)],
+        "clusters": [plan_cluster("UC-1", ["UF-1"])],
+        "excluded": ["UF-2"],
+        "later": {"kept": True},
+    }, sort_keys=False))
+    (root / "findings" / "upstream.yaml").write_text(original)
+    data = guidecfg.load_findings_file(root)
+    assert data["header"] == "# my header\n"
+    assert data["clusters"][0]["id"] == "UC-1" and data["excluded"] == ["UF-2"]
+    assert data["later"] == {"kept": True}
+    guidecfg.save_findings_file(root, data)
+    assert (root / "findings" / "upstream.yaml").read_text() == original
+    assert [f["id"] for f in guidecfg.load_findings(root)] == ["UF-1", "UF-2"]
+
+
+def test_findings_file_missing_and_without_plan(tmp_path):
+    root = tmp_path / "g"
+    empty = guidecfg.load_findings_file(root)
+    assert empty == {"header": guidecfg.FINDINGS_HEADER, "findings": [], "clusters": [], "excluded": []}
+    (root / "findings").mkdir(parents=True)
+    (root / "findings" / "upstream.yaml").write_text(yaml.safe_dump({"findings": [plan_finding(1)]}))
+    data = guidecfg.load_findings_file(root)
+    assert data["clusters"] == [] and data["excluded"] == []
+    assert guidecfg.check_plan(data) == []  # FR-006: a file without a plan stays valid
+    guidecfg.save_findings_file(root, data)
+    saved = yaml.safe_load((root / "findings" / "upstream.yaml").read_text())
+    assert list(saved) == ["findings"]
+
+
+def test_check_plan_accepts_five_open_clusters_and_closed_ones():
+    findings = [plan_finding(n) for n in range(1, 8)]
+    findings[5]["status"] = "filed"
+    findings[6].update(status="handed-off", document="findings/brainstorm/01-x.md")
+    clusters = [plan_cluster(f"UC-{n}", [f"UF-{n}"], accepted=True) for n in range(1, 6)]
+    clusters += [plan_cluster("UC-6", ["UF-6"], status="filed", filed="https://github.com/o/r/issues/1"),
+                 plan_cluster("UC-7", ["UF-7"], status="handed-off", document="findings/brainstorm/01-x.md",
+                              run="2026-11-30-upstream")]
+    assert guidecfg.check_plan(plan_doc(findings, clusters), sources={"mini"}) == []
+
+
+@pytest.mark.parametrize("change,needle", [
+    (lambda d: d["clusters"][0].update(id="C-1"), "UC-<n>"),
+    (lambda d: d["clusters"][1].update(id="UC-1"), "duplicate"),
+    (lambda d: d["clusters"][0].update(status="open"), "status"),
+    (lambda d: d["clusters"][0].update(findings=[]), "non-empty list"),
+    (lambda d: d["clusters"][0].update(findings=["UF-99"]), "unknown finding UF-99"),
+    (lambda d: d["clusters"][1].update(findings=["UF-2", "UF-1"]), "already belongs"),
+    (lambda d: d["findings"][0].update(source="other"), "finding of source"),
+    (lambda d: d["clusters"].extend(plan_cluster(f"UC-{n}", [f"UF-{n}"]) for n in range(3, 7)), "more than the cap of 5"),
+    (lambda d: d["clusters"][0].update(status="filed"), "filed"),
+    (lambda d: d["clusters"][0].update(status="handed-off"), "document"),
+    (lambda d: d["clusters"][0].update(status="rejected"), "note"),
+    (lambda d: d["clusters"][0].update(title=""), "title"),
+    (lambda d: d["clusters"][0].update(rationale="  "), "rationale"),
+    (lambda d: d["clusters"][0].update(accepted="yes"), "accepted"),
+    (lambda d: d["clusters"][0].update(source="nope"), "unknown source"),
+    (lambda d: d["clusters"][0].update(extra=1), "unknown key"),
+    (lambda d: d["excluded"].append("UF-99"), "excluded: unknown finding UF-99"),
+    (lambda d: d["excluded"].append("UF-1"), "also a member"),
+    (lambda d: d["findings"][2].update(status="handed-off"), "handed-off"),
+])
+def test_check_plan_rules(change, needle):
+    data = plan_doc([plan_finding(n) for n in range(1, 8)],
+                    [plan_cluster("UC-1", ["UF-1"]), plan_cluster("UC-2", ["UF-2"])])
+    assert guidecfg.check_plan(data, sources={"mini"}) == []
+    change(data)
+    problems = guidecfg.check_plan(data, sources={"mini"})
+    assert any(needle in p for p in problems), problems
+
+
+def test_check_finding_document():
+    good = plan_finding(1, status="handed-off", document="findings/brainstorm/01-x.md")
+    assert guidecfg.check_finding(good, sources={"mini"}) == []
+    problems = guidecfg.check_finding(plan_finding(1, status="handed-off"), sources={"mini"})
+    assert any("document" in p for p in problems)
+    assert guidecfg.check_finding(plan_finding(1, document=""), sources={"mini"})
+
+
+@pytest.mark.parametrize("key,value", [("clusters", {"UC-1": {}}), ("excluded", {"UF-1": True})])
+def test_malformed_plan_keys_are_reported(tmp_path, key, value):
+    root = tmp_path / "g"
+    (root / "findings").mkdir(parents=True)
+    (root / "findings" / "upstream.yaml").write_text(yaml.safe_dump({"findings": [plan_finding(1)], key: value}))
+    data = guidecfg.load_findings_file(root)
+    assert data[key] == value
+    assert any("must be a list" in p for p in guidecfg.check_plan(data))
+
+
+def test_check_plan_reports_non_string_cluster_id_and_source():
+    """A hand-edited list in a cluster's id or source is a problem, not a crash."""
+    data = {"findings": [{"id": "UF-1", "source": "mini", "status": "reverified"}],
+            "clusters": [{"id": ["UC-1"], "source": ["mini"], "title": "t", "rationale": "r",
+                          "status": "planned", "findings": ["UF-1"]}]}
+    problems = guidecfg.check_plan(data, {"mini"})
+    assert any("must look like UC-<n>" in p for p in problems)
+    assert any("must be a source id" in p for p in problems)

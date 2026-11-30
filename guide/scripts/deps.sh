@@ -4,9 +4,10 @@
 #   usage: deps.sh [--harness claude|codex|opencode]
 #                  [--superpowers true|false] [--superpowers-version V]
 #                  [--multi-agent true|false] [--prose true|false]
-#                  [--excalidraw true|false] [--dir DIR] [--session-dir DIR]
+#                  [--excalidraw true|false] [--spex true|false]
+#                  [--dir DIR] [--session-dir DIR]
 #
-# The capability booleans (superpowers, prose, excalidraw, multi_agent) are decided
+# The capability booleans (superpowers, prose, excalidraw, multi_agent, spex) are decided
 # by in-session capability exposure: the controller (the preflight skill) reads its
 # OWN exposed skills and tools and passes the results here. This script does NOT
 # read a plugin registry or a settings file to decide them (FR-005, FR-007). Each
@@ -15,7 +16,11 @@
 #
 # Prints JSON:
 #   {harness, superpowers, superpowers_version, multi_agent, prose, excalidraw,
-#    excalidraw_allowed, excalidraw_allowed_in, podman}
+#    excalidraw_allowed, excalidraw_allowed_in, podman, spex}
+#
+# spex is true when the speckit-spex-brainstorm skill is exposed in the session; it lets
+# /guide:upstream offer the brainstorm path (specs/009-upstream-finding-clusters). It is
+# optional and never fails the preflight.
 #
 # podman is true when `podman info` succeeds, so captured visuals (make visuals) can run
 # (specs/008-captured-visuals FR-031a). It is optional and never fails the preflight.
@@ -33,7 +38,7 @@
 # On any other harness they are false / [] and unused.
 set -uo pipefail
 
-usage="usage: deps.sh [--harness H] [--superpowers B] [--superpowers-version V] [--multi-agent B] [--prose B] [--excalidraw B] [--dir DIR] [--session-dir DIR]"
+usage="usage: deps.sh [--harness H] [--superpowers B] [--superpowers-version V] [--multi-agent B] [--prose B] [--excalidraw B] [--spex B] [--dir DIR] [--session-dir DIR]"
 dir=.
 session_dir=.
 harness=claude
@@ -42,6 +47,7 @@ superpowers_version=""
 multi_agent=false
 prose=false
 excalidraw=false
+spex=false
 
 # bool NORMALIZES an argument to the literal string true or false.
 bool() { [[ "${1:-}" == true || "${1:-}" == 1 || "${1:-}" == yes ]] && echo true || echo false; }
@@ -56,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --multi-agent) multi_agent=${2:?--multi-agent requires a value}; multi_agent=$(bool "$multi_agent"); shift 2 ;;
     --prose) prose=${2:?--prose requires a value}; prose=$(bool "$prose"); shift 2 ;;
     --excalidraw) excalidraw=${2:?--excalidraw requires a value}; excalidraw=$(bool "$excalidraw"); shift 2 ;;
+    --spex) spex=${2:?--spex requires a value}; spex=$(bool "$spex"); shift 2 ;;
     -h|--help) echo "$usage"; exit 0 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
@@ -130,18 +137,18 @@ fi
 if [[ -z "${CC_GUIDE_NO_JQ:-}" ]] && command -v jq >/dev/null 2>&1; then
   jq -n --arg harness "$harness" --argjson sp "$superpowers" --arg spv "$superpowers_version" \
     --argjson ma "$multi_agent" --argjson prose "$prose" --argjson ex "$excalidraw" \
-    --argjson podman "$podman" \
+    --argjson podman "$podman" --argjson spex "$spex" \
     '{harness: $harness, superpowers: $sp,
       superpowers_version: (if $spv == "" then null else $spv end),
       multi_agent: $ma, prose: $prose, excalidraw: $ex,
       excalidraw_allowed: ($ARGS.positional | length > 0),
-      excalidraw_allowed_in: $ARGS.positional, podman: $podman}' \
+      excalidraw_allowed_in: $ARGS.positional, podman: $podman, spex: $spex}' \
     --args ${found[@]+"${found[@]}"}
 else
-  python3 -I - "$harness" "$superpowers" "$superpowers_version" "$multi_agent" "$prose" "$excalidraw" "$podman" ${found[@]+"${found[@]}"} <<'PY'
+  python3 -I - "$harness" "$superpowers" "$superpowers_version" "$multi_agent" "$prose" "$excalidraw" "$podman" "$spex" ${found[@]+"${found[@]}"} <<'PY'
 import json, sys
-harness, sp, spv, ma, prose, ex, podman = sys.argv[1:8]
-found = sys.argv[8:]
+harness, sp, spv, ma, prose, ex, podman, spex = sys.argv[1:9]
+found = sys.argv[9:]
 print(json.dumps({
     "harness": harness,
     "superpowers": sp == "true",
@@ -152,6 +159,7 @@ print(json.dumps({
     "excalidraw_allowed": bool(found),
     "excalidraw_allowed_in": found,
     "podman": podman == "true",
+    "spex": spex == "true",
 }, indent=2))
 PY
 fi

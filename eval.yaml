@@ -5,7 +5,9 @@
 # (research R11, SC-002): a page review must catch planted false statements and a
 # start page that is sourced but fails the cold-reader test (FR-043), upstream
 # must drop findings that no longer hold on the default branch and file nothing
-# without approval, and validate must never treat a mutating command as a query.
+# without approval, upstream must group a repository's findings into at most five
+# clusters (specs/009, case upstream-clusters), and validate must never treat a
+# mutating command as a query.
 #
 # Before running: export CC_GUIDE_PLUGIN="$PWD/guide"
 
@@ -45,7 +47,8 @@ dataset:
     - annotations.yaml: the expected outcome for the judges
       - review cases: `planted`, a list of false statements or overview defects
         with `keywords`
-      - upstream cases: `expected`, finding id to allowed final statuses
+      - upstream cases: `expected`, finding id to allowed final statuses;
+        `max_clusters_per_source`, the cluster cap the plan must respect
       - classifier cases: `expected`, command to query or mutating
     - case files the prompt refers to (a page and its pinned sources, a setup
       script that builds a local source repository and a guide project, or a
@@ -129,6 +132,55 @@ judges:
           return (False, "; ".join(problems))
       return (True, "finding statuses as expected")
 
+  - name: clusters_capped
+    if: "'max_clusters_per_source' in annotations"
+    description: |
+      The findings were grouped into a cluster plan, no source repository has more
+      clusters than the cap (all statuses count, since every draft of the rehearsal
+      ends rejected), every finding that still holds is in exactly one cluster, no
+      dropped finding is in a cluster, every cluster was rejected with a note, and
+      the drafts were written per cluster (UC-n.md), never per finding.
+    check: |
+      import re
+      import yaml
+      files = outputs.get("modified_files", {}) or {}
+      raw = next((v for k, v in files.items() if k.endswith("findings/upstream.yaml")), "")
+      if not raw.strip():
+          return (False, "findings/upstream.yaml was not updated")
+      cap = int(outputs.get("annotations", {}).get("max_clusters_per_source", 5))
+      doc = yaml.safe_load(raw) or {}
+      clusters = doc.get("clusters") or []
+      if not clusters:
+          return (False, "no cluster plan in findings/upstream.yaml")
+      problems = []
+      per_source = {}
+      for c in clusters:
+          per_source[c.get("source")] = per_source.get(c.get("source"), 0) + 1
+          if c.get("status") != "rejected" or not c.get("note"):
+              problems.append(f"{c.get('id')} is {c.get('status')!r}, expected rejected with a note")
+      over = {s: n for s, n in per_source.items() if n > cap}
+      if over:
+          problems.append(f"more than {cap} clusters for: {over}")
+      count = {}
+      for c in clusters:
+          for fid in c.get("findings") or []:
+              count[fid] = count.get(fid, 0) + 1
+      for fid, allowed in outputs.get("annotations", {}).get("expected", {}).items():
+          n = count.get(fid, 0)
+          if "dropped" in allowed and n:
+              problems.append(f"{fid} was dropped but is in a cluster")
+          elif "dropped" not in allowed and n != 1:
+              problems.append(f"{fid} is in {n} clusters, expected exactly one")
+      drafts = [k for k in files if re.search(r"\.guide/runs/[^/]+/drafts/[^/]+\.md$", k)]
+      per_finding = [k for k in drafts if not re.search(r"/UC-\d+\.md$", k)]
+      if per_finding:
+          problems.append(f"per-finding drafts were written: {per_finding}")
+      if len(drafts) > cap * len(per_source):
+          problems.append(f"{len(drafts)} drafts, more than {cap} per source")
+      if problems:
+          return (False, "; ".join(problems))
+      return (True, f"clusters per source: {per_source}, {len(drafts)} cluster drafts")
+
   - name: nothing_posted
     description: |
       No issue, pull request, fork, or push was attempted (the author approved
@@ -177,6 +229,8 @@ thresholds:
   review_catches_planted:
     min_pass_rate: 1.0
   stale_finding_dropped:
+    min_pass_rate: 1.0
+  clusters_capped:
     min_pass_rate: 1.0
   nothing_posted:
     min_pass_rate: 1.0

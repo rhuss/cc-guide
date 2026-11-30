@@ -1,6 +1,6 @@
 ---
 name: preflight
-description: Shared preflight for every /guide command. Resolves the guide project, detects the active harness and the companion capabilities (superpowers, cc-prose, Excalidraw MCP, parallel subagents) from in-session exposure, checks the adapter tool chain, and states the recommended session settings. Invoked by the guide command wrappers (and self-invoked by the skills on harnesses with no command layer) before the command's own skill; stops before any file is written when a requirement fails.
+description: Shared preflight for every /guide command. Resolves the guide project, detects the active harness and the companion capabilities (superpowers, cc-prose, Excalidraw MCP, parallel subagents, speckit-spex) from in-session exposure, checks the adapter tool chain, and states the recommended session settings. Invoked by the guide command wrappers (and self-invoked by the skills on harnesses with no command layer) before the command's own skill; stops before any file is written when a requirement fails.
 argument-hint: "<command> [--dir PATH] [--check] [--pages] [--visuals] [--format antora|mkdocs|gfm]"
 user-invocable: false
 allowed-tools: ["Bash", "Read"]
@@ -51,6 +51,7 @@ Decide every dependency from **in-session capability exposure**: look at your ow
 - **multi_agent**: `true` when your harness exposes parallel subagent dispatch, the capability per-page writing and review depend on (the `Agent`/`Task` tool on Claude Code; the multi-agent spawn/wait tools on Codex when its multi-agent features are enabled).
 - **prose**: `true` when the `prose:humanizer` skill is available.
 - **excalidraw**: `true` when `mcp__excalidraw__*` tools are available.
+- **spex**: `true` when the `speckit-spex-brainstorm` skill is among your available skills (speckit-spex is installed for this session).
 
 Pass what you observed to `deps.sh`, which assembles the record and computes the Claude-only Excalidraw settings wiring:
 
@@ -58,10 +59,11 @@ Pass what you observed to `deps.sh`, which assembles the record and computes the
 bash "$PLUGIN/scripts/deps.sh" --harness <harness> \
   --superpowers <true|false> [--superpowers-version <version>] \
   --multi-agent <true|false> --prose <true|false> --excalidraw <true|false> \
+  --spex <true|false> \
   --dir "$GUIDE" --session-dir "$SESSION"
 ```
 
-It prints JSON `{"harness", "superpowers", "superpowers_version", "multi_agent", "prose", "excalidraw", "excalidraw_allowed", "excalidraw_allowed_in", "podman"}`. `excalidraw_allowed`/`excalidraw_allowed_in` are meaningful only when `harness == "claude"`; on other harnesses they are `false`/`[]`.
+It prints JSON `{"harness", "superpowers", "superpowers_version", "multi_agent", "prose", "excalidraw", "excalidraw_allowed", "excalidraw_allowed_in", "podman", "spex"}`. `excalidraw_allowed`/`excalidraw_allowed_in` are meaningful only when `harness == "claude"`; on other harnesses they are `false`/`[]`.
 
 **superpowers** is required for `create` and for `evolve` without `--check`, `--pages`, or `--visuals`. When `superpowers` is false for those, stop and write nothing (FR-011), naming the active harness:
 > `/guide:<command>` needs the superpowers plugin for this harness, and it is not available in this session. Install it for `<harness>` (Claude Code: `claude plugin install superpowers@claude-plugins-official`; Codex or OpenCode: install superpowers through that harness's plugin mechanism), restart the session, and run the command again. Nothing was written.
@@ -84,6 +86,8 @@ bash "$PLUGIN/scripts/superpowers-probe.sh" <superpowers_version>
 > Note: cc-prose is not available in this session, so pages use cc-guide's built-in style rules. On Claude Code, installing it (`claude plugin install prose@cc-rhuss-marketplace`) adds voice profiles and AI-pattern checks.
 
 Record `prose: present|absent`; the create and evolve skills pass it to the page-task templates.
+
+**speckit-spex** is optional for every command; preflight never stops for it and shows no note. Record `spex: present|absent`. `/guide:upstream` offers its brainstorm path (spec-kit brainstorm documents instead of issues) only when `spex` is present.
 
 **Excalidraw MCP** is needed only when a run plans diagram tasks (FR-003, FR-009). Record whether `mcp__excalidraw__*` tools are available in this session (your own tool list).
 - When `harness == "claude"`: also record `excalidraw_allowed` and `excalidraw_allowed_in` from deps.sh. The entry covers this session only when `excalidraw_allowed_in` lists a settings file of the session directory (at its git toplevel inside a repository) or `~/.claude/settings.json`; when the session runs in another directory, an entry only in the guide project's files covers just the sessions started there. The create and evolve skills act on it once diagrams are planned.
@@ -120,7 +124,7 @@ You can see your own model name in your system prompt; you cannot see the effort
 Report a compact block and hand it to the calling skill:
 
 ```text
-preflight: guide=<GUIDE> project=<exists|new> embedded=<yes|no> harness=<claude|codex|opencode> superpowers=<ok|unknown-version|not-needed> superpowers_version=<version|none> multi_agent=<yes|no> prose=<present|absent> excalidraw=<available|missing> excalidraw_allowed=<true|false|n/a> excalidraw_allowed_in=<paths|none> podman=<available|missing> doctor=<ok|skipped|failed>
+preflight: guide=<GUIDE> project=<exists|new> embedded=<yes|no> harness=<claude|codex|opencode> superpowers=<ok|unknown-version|not-needed> superpowers_version=<version|none> multi_agent=<yes|no> prose=<present|absent> spex=<present|absent> excalidraw=<available|missing> excalidraw_allowed=<true|false|n/a> excalidraw_allowed_in=<paths|none> podman=<available|missing> doctor=<ok|skipped|failed>
 ```
 
 `excalidraw_allowed` is `n/a` on non-Claude harnesses.

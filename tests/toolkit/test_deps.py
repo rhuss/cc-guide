@@ -86,6 +86,7 @@ def test_capability_booleans_round_trip(tmp_path, no_jq):
         "excalidraw_allowed": False,
         "excalidraw_allowed_in": [],
         "podman": False,
+        "spex": False,
     }
 
 
@@ -104,6 +105,7 @@ def test_defaults_everything_absent(tmp_path, no_jq):
         "excalidraw_allowed": False,
         "excalidraw_allowed_in": [],
         "podman": False,
+        "spex": False,
     }
 
 
@@ -211,7 +213,8 @@ def test_legacy_fields_present_with_same_values_on_claude(tmp_path, no_jq):
     assert result["excalidraw_allowed"] is True
     assert result["excalidraw_allowed_in"] == [real(local)]
     # ... and the new fields are additive.
-    assert set(result) - LEGACY_FIELDS == {"harness", "superpowers_version", "multi_agent", "excalidraw", "podman"}
+    assert set(result) - LEGACY_FIELDS == {"harness", "superpowers_version", "multi_agent", "excalidraw", "podman",
+                                           "spex"}
 
 
 @pytest.mark.parametrize("no_jq", [False, True])
@@ -228,3 +231,17 @@ def test_podman_detection(tmp_path, monkeypatch, no_jq, works):
 
 def test_podman_missing_is_false(tmp_path):
     assert deps(home=tmp_path / "home", project=tmp_path / "guide")["podman"] is False
+
+
+@pytest.mark.parametrize("no_jq", [False, True])
+@pytest.mark.parametrize("value,expected", [("true", True), ("false", False), (None, False)])
+def test_spex_flag(tmp_path, monkeypatch, no_jq, value, expected):
+    """specs/009: --spex reports speckit-spex exposure; it defaults to false."""
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "CC_GUIDE_PODMAN": "/nonexistent/podman"}
+    if no_jq:
+        env["CC_GUIDE_NO_JQ"] = "1"
+    args = ["bash", str(DEPS), "--dir", str(tmp_path)]
+    if value is not None:
+        args += ["--spex", value]
+    proc = subprocess.run(args, capture_output=True, text=True, env=env, check=True)
+    assert json.loads(proc.stdout)["spex"] is expected

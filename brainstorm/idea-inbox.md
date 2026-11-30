@@ -181,3 +181,39 @@ Ideas captured from code reviews for future brainstorming.
 - **Summary**: The source drift report lists affected visuals for a moved source even when it says "No drift", and never for unchecked sources.
 
 > Deciding whether affected visuals count toward the drift verdict would make the scheduled source drift check point at visuals consistently.
+
+### approved-cluster-state
+
+- **Source**: deep-review
+- **Date**: 2026-11-30
+- **Reference**: 009-upstream-finding-clusters
+- **Summary**: "Approved but not yet filed" is a real cluster state that is only derived from member statuses (the cluster stays `drafted`), so the skill's resume step infers it.
+
+> A named cluster status (or an `approved: true` flag in `plan export`) would let the resume logic read the state instead of relying on the model to infer it.
+
+### reverify-fetch-once-per-source
+
+- **Source**: deep-review
+- **Date**: 2026-11-30
+- **Reference**: 009-upstream-finding-clusters
+- **Summary**: `reverify --all` fetches the source cache and runs `ls-remote` once per finding, and loads and saves the findings file each time.
+
+> With 86 findings this means 86 fetches; fetching each source once and batching the save would make large guides fast and avoid half-finished re-verification on a network error.
+
+### model-only-upstream-scenarios-eval
+
+- **Source**: deep-review
+- **Date**: 2026-11-30
+- **Reference**: 009-upstream-finding-clusters
+- **Summary**: Plan edits, the brainstorm offer without speckit-spex, the per-repository path choice, the more-than-15 hint, no GitHub access, `--pr` gating, and the `--finding` split have unit-tested toolkit parts but no eval case.
+
+> A second eval case (two sources, spex absent, one path each) would give these model-side behaviors an automated signal.
+
+### own-repo-links-in-foreign-checkouts
+
+- **Source**: deep-review
+- **Date**: 2026-11-30
+- **Reference**: 009-upstream-finding-clusters
+- **Summary**: FR-024 allows links to the guide's own repository in every brainstorm document, including one written into another project's checkout, where a private guide repository's name and paths could leak.
+
+> Narrowing the allowance to documents that live with the guide (inside the guide project or its own repository) needs a spec change to FR-024.

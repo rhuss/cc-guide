@@ -278,3 +278,36 @@ def test_in_repo_guide_masks_local_locations(mini_host, tmp_path):
     secret.write_text("call notes\n")
     (root / "confidential.local.yaml").write_text(yaml.safe_dump({"inputs": {"call-1": str(secret)}}))
     assert runs.mask_local(root, f"see {secret}") == "see local:call-1"
+
+
+def test_findings_add_keeps_the_cluster_plan(render_fixture_guide):
+    """specs/009 research R2: collecting a finding never drops the plan."""
+    root = render_fixture_guide
+    base = {"source": "mini", "kind": "doc-drift", "locations": [{"ref": "README.md:7"}],
+            "summary": "s", "evidence": "e"}
+    runs.findings_add(root, dict(base))
+    path = root / "findings" / "upstream.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["findings"][0]["status"] = "reverified"
+    plan = [{"id": "UC-1", "source": "mini", "title": "T", "rationale": "R", "status": "planned",
+             "accepted": True, "findings": ["UF-1"]}]
+    data["clusters"] = plan
+    data["excluded"] = []
+    data["findings"].append(dict(base, id="UF-2", status="reverified"))
+    data["excluded"] = ["UF-2"]
+    path.write_text("# header\n" + yaml.safe_dump(data, sort_keys=False))
+    assert runs.findings_add(root, dict(base, kind="stale-reference")) == "UF-3"
+    after = yaml.safe_load(path.read_text())
+    assert after["clusters"] == plan
+    assert after["excluded"] == ["UF-2"]
+    assert [f["id"] for f in after["findings"]] == ["UF-1", "UF-2", "UF-3"]
+    assert path.read_text().startswith("# header\n")
+
+
+def test_next_run_id_reserve(tmp_guide):
+    """Review fix: upstream writes no run summary, so --reserve keeps two runs on one day apart."""
+    first = runs.next_run_id(tmp_guide, "upstream", date="2026-10-01", reserve=True)
+    assert first == "2026-10-01-upstream" and (tmp_guide / ".guide" / "runs" / first).is_dir()
+    assert runs.next_run_id(tmp_guide, "upstream", date="2026-10-01", reserve=True) == "2026-10-01-upstream-2"
+    # without reserve the behavior is unchanged
+    assert runs.next_run_id(tmp_guide, "upstream", date="2026-10-01") == "2026-10-01-upstream"

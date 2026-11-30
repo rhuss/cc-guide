@@ -14,7 +14,7 @@ The method comes from building the [Secure Agent Workspace](https://github.com/v
 | `/guide:evolve` | Drift report against the baseline, targeted page updates with the same reviews, new baseline written last; `--check` reports drift only, `--adopt` brings in an existing guide, `--pages` and `--visuals` add GitHub Pages or captured visuals; `--help` explains the modes, the guide setups, and where to run it, without checking anything |
 | `/guide:preview` | Build and serve the guide locally with live reload; shareable or internal view |
 | `/guide:export` | One PDF of the whole guide with a title page, linked table of contents, and page numbers |
-| `/guide:upstream` | Re-verify collected source problems on the current default branch, draft reports, file only what you approve |
+| `/guide:upstream` | Re-verify collected source problems on the current default branch, group them into at most five clusters per repository, then file one issue per cluster (only what you approve) or, with speckit-spex, write spec-kit brainstorm documents |
 | `/guide:validate` | Run the guide's check commands against a cluster: read-only by default, full recipes only on a disposable cluster |
 
 ## Output formats
@@ -57,7 +57,7 @@ It copies the six guide commands into `<project>/.opencode/plugins/guide/command
 ### Requirements (every harness)
 
 - [superpowers](https://github.com/obra/superpowers) installed for the active harness (required for create and evolve; detected by capability exposure in the session). On Claude Code: `claude plugin install superpowers@claude-plugins-official`. cc-guide was validated against superpowers 7.0.0; an older version runs with an advisory warning, never a block.
-- `uv`, `git`, Node 20 or later, and Playwright Chromium (`npx playwright install chromium`). Pandoc 3 for the `gfm` format. `gh` (authenticated) for change requests and upstream reports. `jq` or `python3` for the capability-detection scripts (`scripts/deps.sh`, `scripts/superpowers-probe.sh`): jq is preferred, python3 is the fallback, and at least one must be on `PATH`.
+- `uv`, `git`, Node 20 or later, and Playwright Chromium (`npx playwright install chromium`). Pandoc 3 for the `gfm` format. `gh` (authenticated) for change requests and for filing upstream issues (the brainstorm path of `/guide:upstream` works without it). `jq` or `python3` for the capability-detection scripts (`scripts/deps.sh`, `scripts/superpowers-probe.sh`): jq is preferred, python3 is the fallback, and at least one must be on `PATH`.
 
 ### Known degradations on non-Claude harnesses
 

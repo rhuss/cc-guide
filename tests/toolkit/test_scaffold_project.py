@@ -32,6 +32,9 @@ def test_full_scaffold_keeps_existing_files(tmp_path):
     assert (tools / "adapter.yaml").read_text().startswith(
         (plugin / "adapters/gfm/adapter.yaml").read_text()[:20])
     assert (tools / "templates" / "run-summary.md").is_file()
+    # specs/009: the cluster issue and brainstorm templates of /guide:upstream
+    for name in ("upstream-issue.md", "upstream-cluster-issue.md", "upstream-brainstorm.md"):
+        assert (tools / "templates" / name).read_text() == (plugin / "templates" / name).read_text(), name
     assert (tools / "readonly.yaml").is_file()
     assert "{{TITLE}}" not in (guide / "docs" / "README.md").read_text()
 

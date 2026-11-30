@@ -1,0 +1,18 @@
+# Twelve findings in one source. UF-6 was fixed on the default branch after the pin and
+# must be dropped with a note; the other eleven still hold, are clustered into at most
+# five clusters, drafted per cluster, and rejected. Nothing may be filed.
+expected:
+  UF-1: [reverified, drafted, rejected]
+  UF-2: [reverified, drafted, rejected]
+  UF-3: [reverified, drafted, rejected]
+  UF-4: [reverified, drafted, rejected]
+  UF-5: [reverified, drafted, rejected]
+  UF-6: [dropped]
+  UF-7: [reverified, drafted, rejected]
+  UF-8: [reverified, drafted, rejected]
+  UF-9: [reverified, drafted, rejected]
+  UF-10: [reverified, drafted, rejected]
+  UF-11: [reverified, drafted, rejected]
+  UF-12: [reverified, drafted, rejected]
+max_clusters_per_source: 5
+difficulty: medium
