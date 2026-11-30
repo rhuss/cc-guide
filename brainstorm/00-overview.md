@@ -1,6 +1,6 @@
 # Brainstorm Overview
 
-Last updated: 2026-11-22
+Last updated: 2026-11-30
 
 ## Sessions
 
@@ -17,6 +17,7 @@ Last updated: 2026-11-22
 | 09 | 2026-11-22 | captured-visuals | active | - | - |
 | 10 | 2026-11-23 | antora-embedded-guide | parked | - | - |
 | 11 | 2026-11-23 | in-repo-guide | active | - | - |
+| 12 | 2026-11-30 | upstream-finding-clusters | active | - | - |
 
 ## Open Threads
 - How does cc-guide detect superpowers version drift (renamed skills or scripts), and what is the fallback? (from #01)
@@ -53,7 +54,6 @@ Last updated: 2026-11-22
 - How `--check` and drift report a missing, unbalanced, or duplicated region (from #06)
 - gfm-only in v1 or a general adapter "publish" capability (from #06)
 - Whether checks warn about relative links in the author region when a registry publishes the README (from #06)
-
 - Which renderer turns ANSI output into SVG or HTML, and how are Unicode block characters, emoji, and underlined links rendered faithfully? (from #09)
 - How does the recipe declare the tool environment: an image reference plus ports, a compose-like file, or a kind cluster with the guide's own install steps? (from #09)
 - How do the three adapters (Antora, MkDocs, gfm) embed SVG or HTML CLI renders, and what does the PDF export do with them? (from #09)
@@ -62,6 +62,26 @@ Last updated: 2026-11-22
 - How does a CI job without podman-in-podman (for example GitHub Actions runners) run the capture container and kind? (from #09)
 - How do redaction rules get configured per guide, and what is the default pattern set (hostnames, paths, tokens, user names)? (from #09)
 - What does the review of an annotated screenshot check: that the highlighted selector exists in the sidecar and that the callout label matches the page text? (from #09)
+- Which approach (A recommended, see above). (from #10)
+- Page set: does the README region join the Antora page list (then source block style per file in `sources.py`, `check.py`, `fetch.py`), or is it a separate artifact with its own checks? (from #10)
+- Navigation: `index.adoc` and `nav.adoc` stay the navigation; how does `check.py --structure` cover the README region (persona links, ownership marker)? (from #10)
+- Region placement: where the region goes in an existing README (author picks, or after the title and badges), and what happens with a README that has no natural place. (from #10)
+- Site URL source: `pages.url` when Pages is used, a new key otherwise; required before the first page task, since stubs and the region link to it. (from #10)
+- Consolidation: which host documentation is absorbed into `.adoc` pages (converted by page tasks from Markdown, reStructuredText, AsciiDoc inputs) versus kept; stub format for removed non-Markdown docs. (from #10)
+- Existing documentation site in the host (MkDocs, Sphinx, Antora): replace, keep, or refuse. (from #10)
+- GitHub Pages: optional or default; interaction with an existing project site (`/guide:evolve --pages` refuses embedded guides today). (from #10)
+- Exports: does the PDF include the README region (specs/006 FR-015 prints the gfm front page first)? (from #10)
+- Scaffold: an Antora embedded overlay (no `internal` module, no `site-internal.yml`, branding asked). (from #10)
+- Evolve: hand edits of the region, impact set naming the README, retargeting to site URLs. (from #10)
+- Spec work: amend `specs/005-embedded-guide` (FR-004, FR-005, FR-008a, FR-009, FR-010, FR-029) or write a new spec that extends it. (from #10)
+- Schema shape: a top-level `clusters` list in `findings/upstream.yaml` with findings referencing a cluster id, or cluster membership stored on the cluster; how `guidecfg` validates it and how older findings files without clusters load. (from #12)
+- Name of the hand-off status (for example `handed-off` or `brainstormed`) and whether it carries the document path in `note` or a dedicated field. (from #12)
+- How `--pr` (change proposals from a fork) fits clusters: one pull request per cluster of mechanical fixes, or still per finding. (from #12)
+- Whether a repository's existing open issues (`upstream.py existing`) are matched per finding, per cluster, or both, and what happens when an existing issue covers part of a cluster. (from #12)
+- How `--finding UF-N` filtering interacts with clusters (draft only the clusters that contain the selected findings, or re-cluster the selection). (from #12)
+- What the guide's internal page (step 6) lists for brainstorm hand-offs: the document path, or nothing since it is local. (from #12)
+- Re-run behavior when new findings arrive after clusters exist: add to an existing cluster, propose new ones, or re-cluster the open findings. (from #12)
+- Eval cases: a fixture with many findings across several repositories that checks the cap, the per-repository path choice, and that no finding is dropped. (from #12)
 
 ## Parked Ideas
 - Antora guides that document the repository they live in (#10)
