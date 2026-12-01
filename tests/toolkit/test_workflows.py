@@ -126,7 +126,7 @@ def test_evolve_pages_mode():
              ("Format", "Repository", "Existing workflow", "Remote", "Existing Pages site",
               "Visibility and branch", "Toolkit", "Build check", "Set up", "Report")]
     assert order == sorted(order), order          # every read-only refusal before the first commit
-    assert (GUIDE / "toolkit" / "VERSION").read_text().strip() == "0.6.0"   # 0.6.0: captured visuals
+    assert _toolkit_version() >= (0, 6, 0)   # 0.6.0: captured visuals
     for text in (evolve, command, preflight):
         assert chr(0x2014) not in text and chr(0x2013) not in text
 
@@ -171,7 +171,18 @@ def test_evolve_visuals_mode_requires_toolkit_0_6():
     section = evolve.split("## 3b.")[1].split("## 4.")[0]
     assert "below 0.6.0" in section and "visuals.py init" in section
     assert "Toolkit 0.6.0 adds captured visuals" in evolve
-    assert (GUIDE / "toolkit" / "VERSION").read_text().strip() == "0.6.0"
+    assert _toolkit_version() >= (0, 6, 0)
+
+
+def test_toolkit_0_7_ships_the_cluster_plan():
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    assert _toolkit_version() >= (0, 7, 0)
+    assert "Toolkit 0.7.0 adds the cluster plan" in evolve
+    assert (GUIDE / "toolkit" / "upstreamplan.py").is_file()
+
+
+def _toolkit_version() -> tuple[int, ...]:
+    return tuple(int(x) for x in (GUIDE / "toolkit" / "VERSION").read_text().strip().split("."))
 
 
 def test_create_skill_offers_in_repo_guides():
