@@ -75,6 +75,17 @@ The word "why" in the contract means "why these parts fit together", not "why Pr
 - `content/modules/ROOT/pages/index.adoc:91-93`: the three personas appear only at the end.
 - Final review: all five cold-reader questions marked answered.
 
+## Workaround Applied to the Running Guide
+
+The Praxis Guide was fixed in place while this brainstorm stays open. The new start page does four things that the plugin does not yet require:
+
+1. Opens with a reader situation in second person: applications and providers disagreeing on protocol, scattered provider keys, policy that needs a sidecar.
+2. States why the product exists and what it is for before any version or support talk.
+3. Gives four concrete cases, each pairing a reader situation with the capability that answers it: protocol translation, credential injection, in-process policy, multi-cluster provider selection.
+4. States the end state, moves the three persona paths before the product inventory, and closes with a first-run pointer.
+
+The fix is at https://github.com/rhuss/praxis-guide/commit/c640a6f and the live page at https://ro14nd.de/praxis-guide/guide/index.html. It is a manual application of approaches A, B, E, and F below, not a plugin behavior.
+
 ## Approaches Considered
 
 ### A: Change the Why card's Problem slot to the reader's problem
