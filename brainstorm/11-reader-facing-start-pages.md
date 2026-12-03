@@ -85,7 +85,7 @@ inside the prose. The 48-page guide does this on many pages, but on the introduc
 
 Cause: `overview-contract.md:7` says "every factual sentence names its source", without saying where. Implementers put the citation inline because that is how the rest of the guide is written and how reviews spot-check a statement. The `// Sources:` block already carries the exact ranges, and `check.py` verifies that block. No checker requires the citation to be visible.
 
-Proposed fix: say "every factual sentence is covered by an exact range in the page's `// Sources:` block" and reserve inline `file:line` citations for reference and troubleshooting pages where a reader benefits from them. The start page and other orientation pages keep the block and drop the parentheses. The Praxis intro now does that; `make check` still passes.
+Proposed fix: say "every factual sentence is covered by an exact range in the page's `// Sources:` block" and reserve inline `file:line` citations for reference and troubleshooting pages where a reader benefits from them. The start page and other orientation pages keep the block and drop the parentheses. The Praxis intro now does that; `make check` still passes. The same cleanup was then applied to all 15 pages that carried visible citations, keeping every range in the source blocks (rhuss/praxis-guide commit `37c900f`).
 
 ## Workaround Applied to the Running Guide
 
