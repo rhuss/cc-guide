@@ -10,12 +10,16 @@ Archived sessions (spec created or implemented) live in `brainstorm/attic/`.
 |---|------|-------|--------|------|-------|
 | 03 | 2026-10-15 | strict-claim-ledger | parked | - | - |
 | 10 | 2026-11-23 | antora-embedded-guide | parked | - | - |
+| 11 | 2026-12-02 | reader-facing-start-pages | open | - | cc-guide issue |
 
 ## Open Threads
 - Should the ledger page appear in the internal navigation (`internal/modules/internal/nav.adoc`), or stay an unlisted page? (from #03)
 - What does a guide without an internal part do with a ledger that lives in the internal root? Is the internal module built at all then? (from #03)
 - What is `<AREA>` in `C-<AREA>-<nn>`: the section, the page, or a free code chosen by the plan? (from #03)
 - Should pages reference claim IDs inline (for example in the `// Sources:` block), so `ledger.py` can check that every claim on a page has a row? (from #03)
+- Should the reader problem come from the author at the approval gate, or from the integrating source? (from #11)
+- Does the orientation paragraph count as a factual claim for the source block, and what source class covers it? (from #11)
+- Should the opening rule apply to persona section overviews, or only to the start page? (from #11)
 - Which approach (A recommended, see above). (from #10)
 - Page set: does the README region join the Antora page list (then source block style per file in `sources.py`, `check.py`, `fetch.py`), or is it a separate artifact with its own checks? (from #10)
 - Navigation: `index.adoc` and `nav.adoc` stay the navigation; how does `check.py --structure` cover the README region (persona links, ownership marker)? (from #10)
