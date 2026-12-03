@@ -8,7 +8,9 @@
 Built-in global checks: typographic dashes, one sentence per line (AsciiDoc),
 typed versions and commits, issue and PR references written as plain text instead of
 links (rule `plain-ref`: `owner/repo#<n>`, or a bare `#<n>` of three or more digits,
-outside code, listings, links, and URLs), source blocks (and their resolution at the pinned
+outside code, listings, links, and URLs), `why:` citations of the approved Why card only on
+the start page and section overview pages (rule `why-citation`; a card that changed after the
+page cited it is a warning), source blocks (and their resolution at the pinned
 commits when .guide/cache exists), stubs (strict only), input references,
 confidential terms and links into the internal part on shareable pages, image
 alt texts with unquoted commas (AsciiDoc), and role=expand on Antora diagrams.
@@ -234,6 +236,23 @@ def _prose_line(line: str) -> bool:
     if BLOCK_ATTR_RE.match(s) or DIRECTIVE_RE.match(s) or HEADING_RE.match(s):
         return False
     return True
+
+
+def _orientation_page(page: Path, root: Path, guide: guidecfg.Guide) -> bool:
+    """The start page or a section overview page: an index page (index.adoc, index.md, or a
+    gfm README.md), a persona's entry page, or an embedded guide's front page (issue #9)."""
+    page = Path(page)
+    if page.name in ("index.adoc", "index.md", "README.md"):
+        return True
+    if guide.embedded is not None and page.resolve() == guide.embedded.front_page.resolve():
+        return True
+    stem = _rel(page, root).rsplit(".", 1)[0]
+    for persona in guide.personas:
+        start = persona.start.strip("/")
+        start = start.rsplit(".", 1)[0] if start.endswith((".adoc", ".md")) else start
+        if stem == start or stem.endswith("/" + start):
+            return True
+    return False
 
 
 def _plain_refs(line: str) -> list[str]:
@@ -1058,6 +1077,17 @@ def check_pages(root: Path, guide: guidecfg.Guide, baseline: guidecfg.Baseline,
                 res = sources.resolve(ref, baseline, cache, inputs)
                 if not res.ok:
                     out.append(Violation(rel, ref.line, "source-ref", res.message))
+            elif ref.kind == "why":
+                # issue #9: the approved Why card is citable on orientation pages only
+                if not _orientation_page(page, root, guide):
+                    out.append(Violation(rel, ref.line + offset, "why-citation",
+                                         f"{ref.raw}: why: citations are allowed only on the start page and "
+                                         "section overview pages; cite the product's own source here"))
+                res = sources.resolve(ref, baseline, cache, inputs)
+                if not res.ok:
+                    out.append(Violation(rel, ref.line + offset, "source-ref", res.message))
+                elif res.message.startswith("warning:"):
+                    warnings.append(f"{rel}:{ref.line + offset}: [why-citation] {res.message}")
 
         stub_re = STUB_LINE_RE if style == "line" else STUB_HTML_RE
         for n, line in enumerate(lines, 1):

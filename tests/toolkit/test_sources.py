@@ -199,3 +199,125 @@ def test_visual_reference_in_block_resolves_without_baseline(tmp_path):
     (ref,) = sources.parse_block(text, "html")
     assert ref.kind == "visual"
     assert sources.resolve(ref, None, tmp_path / "cache").ok
+
+
+# --- why:<slot>@<fingerprint> cites the approved Why card (issue #9) ---------------
+
+CARD_BOLD = """# Guide spec
+
+## Why
+
+**Problem.**
+Your services call each other directly, so one slow consumer
+takes the others down (relay:README.md:8-9).
+
+**Outcome.**
+You run Relay next to your services and stop losing events.
+
+**Use cases.**
+- A checkout service that must keep accepting orders while billing restarts.
+
+**Components.**
+- *Relay* is a message relay (relay:README.md:3).
+
+## Purpose
+
+Not part of the card.
+"""
+
+CARD_TABLE = """## Why
+
+| Slot | Content | Sources |
+|---|---|---|
+| Problem | Your services fail together. | `relay:README.md:8-9` |
+| Use case: checkout | A checkout service keeps taking orders. | author |
+| Use case: audit | An audit trail survives a consumer restart. | author |
+| Components: Relay | A message relay. | `relay:README.md:3` |
+
+Upstream candidate: not a slot.
+
+## Purpose
+"""
+
+
+def write_spec(root: Path, text: str) -> None:
+    p = root / "docs" / "guide" / "spec.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def test_why_ref_grammar():
+    ref = sources.parse_ref("why:problem@0a1b2c3d", 7)
+    assert (ref.kind, ref.why_slot, ref.why_digest, ref.line) == ("why", "problem", "0a1b2c3d", 7)
+    assert sources.parse_ref("why:use-cases@ffffffff").why_slot == "use-cases"
+
+
+@pytest.mark.parametrize("bad,message", [
+    ("why:problem", "sources.py why problem"),            # the fingerprint is required
+    ("why:components@0a1b2c3d", "problem, outcome, and use-cases"),
+    ("why:fit@0a1b2c3d", "problem, outcome, and use-cases"),
+    ("why:problem@XYZ", "expected why:<slot>@<fingerprint>"),
+])
+def test_why_ref_rejects(bad, message):
+    with pytest.raises(sources.BlockError) as err:
+        sources.parse_ref(bad)
+    assert message in str(err.value)
+
+
+def test_why_card_bold_labels(tmp_path):
+    write_spec(tmp_path, CARD_BOLD)
+    card = sources.why_card(tmp_path)
+    assert set(card) >= {"problem", "outcome", "use-cases", "components"}
+    assert card["problem"].startswith("Your services call each other directly")
+    assert "Not part of the card" not in " ".join(card.values())
+
+
+def test_why_card_table_rows_join_per_slot(tmp_path):
+    write_spec(tmp_path, CARD_TABLE)
+    card = sources.why_card(tmp_path)
+    assert card["problem"] == "Your services fail together."
+    assert "checkout service" in card["use-cases"] and "audit trail" in card["use-cases"]
+    assert "slot" not in card and "" not in card
+
+
+def test_why_card_missing_spec_or_section(tmp_path):
+    assert sources.why_card(tmp_path) is None
+    write_spec(tmp_path, "# Spec\n\n## Purpose\n\nNo card.\n")
+    assert sources.why_card(tmp_path) == {}
+
+
+def test_why_fingerprint_ignores_whitespace():
+    assert sources.why_fingerprint("a  b\nc") == sources.why_fingerprint("a b c")
+    assert len(sources.why_fingerprint("a")) == 8
+
+
+def test_resolve_why(render_fixture_guide):
+    root = render_fixture_guide
+    write_spec(root, CARD_BOLD)
+    baseline = guidecfg.load_baseline(root)
+    digest = sources.why_fingerprint(sources.why_card(root)["problem"])
+    assert sources.resolve(sources.parse_ref(f"why:problem@{digest}"), baseline, root / ".guide/cache") \
+        == sources.Resolution(True)
+    stale = sources.resolve(sources.parse_ref("why:problem@00000000"), baseline, root / ".guide/cache")
+    assert stale.ok and stale.message.startswith("warning:") and f"why:problem@{digest}" in stale.message
+    write_spec(root, CARD_BOLD.replace("**Outcome.**\nYou run Relay next to your services and stop losing events.\n", ""))
+    gone = sources.resolve(sources.parse_ref("why:outcome@00000000"), baseline, root / ".guide/cache")
+    assert not gone.ok and "Outcome" in gone.message
+
+
+def test_resolve_why_without_spec(render_fixture_guide):
+    baseline = guidecfg.load_baseline(render_fixture_guide)
+    res = sources.resolve(sources.parse_ref("why:problem@00000000"), baseline, render_fixture_guide / ".guide/cache")
+    assert not res.ok and "docs/guide/spec.md" in res.message
+
+
+def test_why_cli_prints_the_entry(render_fixture_guide):
+    write_spec(render_fixture_guide, CARD_BOLD)
+    proc = subprocess.run([sys.executable, str(TOOLKIT / "sources.py"), "why", "--root", str(render_fixture_guide),
+                           "problem", "use-cases"], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.split()
+    assert lines[0].startswith("why:problem@") and lines[1].startswith("why:use-cases@")
+    bad = subprocess.run([sys.executable, str(TOOLKIT / "sources.py"), "why", "--root", str(render_fixture_guide),
+                          "fit"], capture_output=True, text=True)
+    assert bad.returncode != 0 and "problem, outcome, and use-cases" in bad.stdout + bad.stderr

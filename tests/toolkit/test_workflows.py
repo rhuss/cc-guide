@@ -187,6 +187,18 @@ def test_toolkit_0_8_ships_the_plain_ref_check():
     assert "Toolkit 0.8.0 adds the `plain-ref` check" in evolve
 
 
+def test_toolkit_0_9_cites_the_why_card():
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    contract = (GUIDE / "skills" / "page-task" / "overview-contract.md").read_text()
+    assert _toolkit_version() >= (0, 9, 0)
+    assert "Toolkit 0.9.0 adds `why:<slot>@<fingerprint>`" in evolve
+    # issue #9: the start page is an introduction, and the cold-reader test checks the first screen
+    assert "The start page is the guide's introduction" in contract
+    assert "| Use cases |" in contract and "sources.py why problem outcome use-cases" in contract
+    for check in ("Within the first 100 words", "obvious first action", "concrete use case", "opening of a book"):
+        assert check in contract
+
+
 def _toolkit_version() -> tuple[int, ...]:
     return tuple(int(x) for x in (GUIDE / "toolkit" / "VERSION").read_text().strip().split("."))
 

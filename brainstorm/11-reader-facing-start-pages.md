@@ -1,7 +1,7 @@
 # Brainstorm: Reader-facing start pages
 
 **Date:** 2026-12-02
-**Status:** open
+**Status:** resolved (issue #9, toolkit 0.9.0)
 **Issue:** filed from the Praxis Guide run; the inline citation leak is tracked separately in issue #10
 
 ## Problem Framing
@@ -153,6 +153,18 @@ Do A, B, E, and F together, with C as optional support.
 5. If C is adopted, the approved card is the citation for that paragraph.
 
 D can be added later as a review prompt once the rubric for the three checks is stable. F is the editorial counterpart to B: B checks that the ingredients are present, F checks that they read like an introduction.
+
+## Decision
+
+Implemented for issue #9 with approaches A, B, E, and F plus a narrow form of C (2026-12-03). The open questions below were settled with the author:
+
+- **Reader problem:** from the integrating source when it states the reader's situation; otherwise the author writes it at the approval gate, marked `(author)` in the card.
+- **Use cases:** a new card slot. Each use case pairs a reader situation (source or author) with a capability that a pinned source states; only the capability half needs a source range.
+- **Sourcing (narrow C):** a new citation `why:<slot>@<fingerprint>` for the slots problem, outcome, and use-cases, allowed only on the start page and the section overview pages (rule `why-citation`), and only for the reader's situation and payoff. Product facts keep their own sources. The fingerprint makes `make check` warn when the card changes after a page cited it.
+- **Scope:** the opening rule applies to the start page and the section overview pages; use cases, the "Start here" block, and the book-introduction genre apply to the start page.
+- **Review:** the cold-reader test gains four first-screen checks; any no is Important, also on an accurate and complete page. Eval case `review-start-page-intro` covers it.
+
+The inline citation leak stays with issue #10.
 
 ## Open Questions
 

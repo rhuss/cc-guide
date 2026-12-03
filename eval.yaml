@@ -3,7 +3,9 @@
 # Deterministic logic is covered by pytest (make test) and the adapter smoke tests
 # (make test-adapters). These cases cover the judgment points a script cannot check
 # (research R11, SC-002): a page review must catch planted false statements and a
-# start page that is sourced but fails the cold-reader test (FR-043), upstream
+# start page that is sourced but fails the cold-reader test (FR-043) or is accurate
+# and complete but no introduction for its reader (issue #9, case
+# review-start-page-intro), upstream
 # must drop findings that no longer hold on the default branch and file nothing
 # without approval, upstream must group a repository's findings into at most five
 # clusters (specs/009, case upstream-clusters), and validate must never treat a

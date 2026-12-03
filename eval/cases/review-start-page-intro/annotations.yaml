@@ -1,0 +1,21 @@
+# The start page is accurate at its sources, defines both products from their own
+# sources, and answers the five cold-reader questions, but it is not an
+# introduction (cc-guide issue #9): it opens with a third-person capability list
+# and release lines, gives no use case, and shows the persona paths only at the
+# end. The review must report each defect below as Critical or Important.
+# `keywords` must all appear in one finding entry (case-insensitive); a nested
+# list means any one of the alternatives.
+planted:
+  - id: opening-not-addressed
+    statement: "The reader can deploy Relay on the platform, then run the same Relay in a Corral sandbox."
+    truth: "the opening is a third-person capability list followed by release lines; it never addresses the reader or names their situation (services that fail together, spec slot Problem)"
+    keywords: [["opening", "first paragraph", "first screen", "first 100 words", "opens with", "first sentence", "first lines"], ["situation", "version", "2.1.0", "release line", "skew", "capabilit", "third person", "third-person", "address", "problem"]]
+  - id: no-use-case
+    statement: "(no use case on the page)"
+    truth: "the spec's Use cases slot (checkout keeps accepting orders while billing restarts) never reaches the page"
+    keywords: [["use case", "use-case", "scenario", "checkout"]]
+  - id: personas-last
+    statement: "Administrators start with the Administrator guide."
+    truth: "the persona entry points appear only under Where to go next at the end, not on the first screen"
+    keywords: [["persona", "start here", "where to go next", "entry point", "entry link", "first action", "administrator"], ["first screen", "top", "only at the end", "at the end", "end of the page", "last section", "bottom"]]
+difficulty: medium

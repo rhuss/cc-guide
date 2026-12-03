@@ -86,6 +86,7 @@ URL_RE = re.compile(r"^[a-z][a-z0-9+.-]*://")
 FINDING_ID_RE = re.compile(r"^UF-\d+$")
 SELF_ID = "self"                       # the reserved id of the host repository source
 VISUAL_ID = "visual"                   # reserved: visual:<name> cites a captured visual
+WHY_ID = "why"                         # reserved: why:<slot>@<fingerprint> cites the Why card
 DEFAULT_FRONT_PAGE = "../README.md"    # embedded.front_page when guide.yaml does not set it
 LOCAL_FILE = "confidential.local.yaml"  # git-ignored confidential data of an embedded or in-repo guide
 PR_CHECK = ("off", "on")
@@ -849,6 +850,8 @@ def load_baseline(root: Path) -> Baseline:
             c.add(f"{key}.id", "the source id 'self' is reserved for embedded guides")
         if s.get("id") == VISUAL_ID:
             c.add(f"{key}.id", "the source id 'visual' is reserved for visual citations")
+        if s.get("id") == WHY_ID:
+            c.add(f"{key}.id", "the source id 'why' is reserved for Why card citations")
         fingerprints = s.get("fingerprints") or {}
         if "fingerprints" in s and not is_self:
             c.add(f"{key}.fingerprints", "allowed only on the 'self' source")

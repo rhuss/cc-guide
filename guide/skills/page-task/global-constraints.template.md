@@ -20,7 +20,7 @@
 {{CHANGE_REQUESTS}}
 - Personas and their entry pages: {{PERSONAS}}.
 - Sections and voices: {{SECTIONS}}.
-- Every page starts with a source block after the title; entries are `<source-id>:<path>[:<lines>]`, `url:<url>`, or (internal pages only) `input:<input-id>`. Facts without a pinned source stay out of the page.
+- Every page starts with a source block after the title; entries are `<source-id>:<path>[:<lines>]`, `url:<url>`, (internal pages only) `input:<input-id>`, or (start page and section overview pages only) `why:<slot>@<fingerprint>` for the reader's situation, payoff, and use-case situations from the approved Why card (`uv run tools/guide/sources.py why problem outcome use-cases` prints them; product facts never cite the card). Facts without a pinned source stay out of the page.
 - Inputs are hints, never proof. Registered inputs: {{INPUTS}}. Content derived from a confidential input ({{CONFIDENTIAL_INPUTS}}) appears only on internal pages.
 - Shareable pages never contain: {{CONFIDENTIAL_TERMS}}, text matching {{CONFIDENTIAL_PATTERNS}}, or links into the internal part ({{INTERNAL_ROOT}}).
 - No em dash or en dash characters in any file.
@@ -28,7 +28,7 @@
 {{FORMAT_RULES}}
 - Admonitions: only NOTE, TIP, IMPORTANT, WARNING, CAUTION, with their fixed meanings (see `page-procedure.md`).
 - Task pages: a why-paragraph, numbered steps with copy-paste commands, `Check:` lines with expectations.
-- The start page and the section overview pages follow `overview-contract.md`: why before how, the spec's `## Why` card as their content, every product defined from its own pinned source, and the cold-reader test as their review gate.
+- The start page and the section overview pages follow `overview-contract.md`: why before how, the spec's `## Why` card as their content, every product defined from its own pinned source, and the cold-reader test with its first-screen checks as their review gate. The start page is the guide's introduction: it opens by addressing the reader and their situation, puts the persona entry points on the first screen, gives at least one use case, and keeps versions, release lines, and support status for Status and limits.
 - Read every pinned source in the directory printed by `uv run tools/guide/fetch.py where <source-id>`, never in the working tree of a repository.
 {{EMBEDDED_RULES}}
 - Diagrams follow the diagrams skill. Every label, arrow, and frame is a claim with a source in the diagram's claims file (`diagrams/<name>.claims.yaml`); where a product runs its parts comes from its own architecture documentation at the pinned version. Palette: platform gray (`#e9ecef`/`#495057`), governance orange (`#ffe8cc`/`#e8590c`), admin red (`#ffe3e3`/`#c92a2a`), user blue (`#d0ebff`/`#1971c2`); text and legends `#495057`.

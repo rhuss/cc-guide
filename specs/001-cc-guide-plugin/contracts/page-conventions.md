@@ -16,17 +16,20 @@ Placed directly after the page title. One reference per line.
 Reference grammar:
 
 ```text
-ref        = source-ref | url-ref | input-ref
+ref        = source-ref | url-ref | input-ref | visual-ref | why-ref
 source-ref = source-id ":" path [ ":" lines ]
 lines      = range *( "," range )
 range      = number [ "-" number ]
 url-ref    = "url:" absolute-url
 input-ref  = "input:" input-id
+visual-ref = "visual:" visual-name
+why-ref    = "why:" ( "problem" | "outcome" | "use-cases" ) "@" fingerprint
 ```
 
 Rules:
 - `source-id` must exist in `baseline.yaml`; `path` must exist at the pinned commit; line ranges must lie inside the file.
 - `input-id` must exist in `inputs.yaml`. An `input:` reference is allowed only on internal pages: content whose only support is an input (above all a confidential one) never reaches the shareable part.
+- A `why:` reference cites a slot of the author-approved Why card in `docs/guide/spec.md` (cc-guide issue #9): only `problem`, `outcome`, and `use-cases`, only on the start page and the section overview pages (rule `why-citation`), and only for the reader's situation, the payoff, and the situation half of a use case; product facts cite their own sources. `fingerprint` is the first eight hex digits of the SHA-256 of the slot text with whitespace collapsed (`uv run tools/guide/sources.py why <slot>` prints the entry); a fingerprint that no longer matches the card is a warning until the page is updated.
 - A page without a block fails the content check. An empty block is allowed only for pages marked `:guide-no-sources:` (antora attribute) or `<!-- guide: no-sources -->` (Markdown), for example a pure navigation page.
 - The block is parsed only at the top of the page, never inside listings (fixes the saw-guide checker defect that matched `// Sources:` anywhere).
 - Embedded guides (specs/005-embedded-guide): `self` is the reserved source id of the host repository. A `self:` reference must not name a file inside the guide subdirectory, the front page, the developer README, or a stub (FR-012); the guide never verifies itself against its own text. A `self` path without a fingerprint in `baseline.yaml` is a warning until the next rebaseline.

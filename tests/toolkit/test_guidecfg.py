@@ -1221,3 +1221,13 @@ def test_check_plan_reports_non_string_cluster_id_and_source():
     problems = guidecfg.check_plan(data, {"mini"})
     assert any("must look like UC-<n>" in p for p in problems)
     assert any("must be a source id" in p for p in problems)
+
+
+def test_why_source_id_reserved(render_fixture_guide):
+    """why:<slot> cites the approved Why card, so no baseline source may be called why (issue #9)."""
+    def add(d):
+        d["sources"].append(dict(d["sources"][0], id="why"))
+    edit(render_fixture_guide / "baseline.yaml", add)
+    with pytest.raises(ConfigError) as err:
+        guidecfg.load_baseline(render_fixture_guide)
+    assert "the source id 'why' is reserved for Why card citations" in str(err.value) + " ".join(err.value.lines())

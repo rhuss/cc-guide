@@ -1430,3 +1430,57 @@ def test_plain_references_in_table_cells_fail(antora):
     ])
     write(antora, f"{PAGES}/t.adoc", adoc(body))
     assert [line for _, line, _ in plain_refs(antora)] == [10]
+
+
+# --- why: citations (issue #9) -------------------------------------------------------
+
+WHY_SPEC = """# Spec
+
+## Why
+
+**Problem.**
+Your services fail together when one consumer is slow.
+
+**Outcome.**
+You run Relay and stop losing events.
+"""
+
+
+def why_entry(root: Path, slot: str) -> str:
+    import sources
+    return f"why:{slot}@{sources.why_fingerprint(sources.why_card(root)[slot])}"
+
+
+def test_why_citation_on_start_and_overview_pages(antora):
+    write(antora, "docs/guide/spec.md", WHY_SPEC)
+    refs = "// mini:Makefile:3-4\n// " + why_entry(antora, "problem") + "\n// " + why_entry(antora, "outcome")
+    write(antora, f"{PAGES}/index.adoc", adoc("You lose events when a consumer restarts.", refs))
+    write(antora, f"{PAGES}/user/index.adoc", adoc("You keep every event.", refs))
+    warnings: list[str] = []
+    found = check.check_pages(antora, guidecfg.load_guide(antora), guidecfg.load_baseline(antora), warnings=warnings)
+    assert [v for v in found if v.rule in ("why-citation", "source-ref", "source-block")] == []
+    assert not [w for w in warnings if "why" in w]
+
+
+def test_why_citation_on_a_task_page_fails(antora):
+    write(antora, "docs/guide/spec.md", WHY_SPEC)
+    write(antora, f"{PAGES}/admin/backup.adoc",
+          adoc("Back it up.", "// mini:Makefile:3-4\n// " + why_entry(antora, "problem")))
+    found = [v for v in run(antora) if v.rule == "why-citation"]
+    assert len(found) == 1 and "start page and section overview pages" in found[0].message
+
+
+def test_why_citation_with_a_changed_card_warns(antora):
+    write(antora, "docs/guide/spec.md", WHY_SPEC)
+    write(antora, f"{PAGES}/index.adoc", adoc("You lose events.", "// why:problem@00000000"))
+    warnings: list[str] = []
+    found = check.check_pages(antora, guidecfg.load_guide(antora), guidecfg.load_baseline(antora), warnings=warnings)
+    assert not [v for v in found if v.rule in ("why-citation", "source-ref")]
+    assert any("[why-citation]" in w and "cites an older Why card" in w for w in warnings)
+
+
+def test_why_citation_of_a_missing_slot_fails(antora):
+    write(antora, "docs/guide/spec.md", "# Spec\n\n## Why\n\n**Problem.**\nYou lose events.\n")
+    write(antora, f"{PAGES}/index.adoc", adoc("You lose events.", "// why:outcome@00000000"))
+    found = [v for v in run(antora) if v.rule == "source-ref"]
+    assert len(found) == 1 and "no Outcome slot" in found[0].message
