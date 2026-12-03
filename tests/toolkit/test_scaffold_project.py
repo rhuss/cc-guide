@@ -242,3 +242,11 @@ def test_scaffold_treats_a_directory_with_only_ds_store_as_empty(tmp_path, fmt, 
     proc = run(REPO / "guide/scripts/scaffold-project.sh", "--format", fmt, "--title", "T", flag, target)
     assert proc.returncode == 0, proc.stderr
     assert (target / "tools" / "guide" / "adapter.yaml").is_file()
+
+
+def test_scaffold_matches_ds_store_literally(tmp_path):
+    target = tmp_path / "guide"
+    target.mkdir()
+    (target / "xDS_Store").write_text("mine\n")
+    proc = run(REPO / "guide/scripts/scaffold-project.sh", "--format", "antora", "--title", "T", "--in-repo", target)
+    assert proc.returncode == 2 and "not a guide project" in proc.stderr

@@ -1,7 +1,7 @@
 # GitHub Pages for a cc-guide guide project (antora and mkdocs formats).
 # Installed by /guide:create as .github/workflows/guide-pages.yml when the author opts in,
 # at the end of the run, so pushes made while pages are still being written never deploy.
-# Every push to main builds the shareable view (make site), runs the leak check on it, and
+# Every push to the default branch builds the shareable view (make site), runs the leak check on it, and
 # publishes build/site. The internal view is never built or published here.
 #
 # The published site is public on the web, also when the repository is private (Pages
@@ -13,7 +13,7 @@
 # Until then the deploy job fails. The build needs no tokens: make site builds from the
 # committed pages and the attributes in baseline.yaml and fetches no source.
 # Confidential terms kept in confidential.local.yaml (guides inside a repository) are never
-# committed, so this leak check cannot see them: run make check before pushing.
+# committed, so this leak check cannot see them: run make check before every push.
 name: guide pages
 
 on:

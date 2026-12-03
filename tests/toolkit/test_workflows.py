@@ -271,3 +271,21 @@ def test_in_repo_guide_details_in_skills_and_template():
     assert "the leak check in CI cannot see them" in evolve.split("## 9. In-repo guides")[1]
     assert "In-repo guides need toolkit 0.7.0 or later" in evolve
     assert "confidential.local.yaml" in pages
+
+
+def test_in_repo_resume_version_and_leak_note():
+    create = SKILL.read_text()
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    pages = (TEMPLATES / "guide-pages.yml").read_text()
+    exit4 = create.split("- Exit 4 (no guide project)")[1].split("\n- `--embedded` with")[0]
+    assert "also look for a partly scaffolded guide" in exit4
+    assert "the first matching case wins" in exit4
+    assert exit4.index("**A partly scaffolded guide**") < exit4.index("**Empty directory**")
+    assert "empty, new, or a partly scaffolded guide (resume it)" in exit4
+    assert "is not a guide project or a partly scaffolded guide" in create
+    in_repo = create.split("### In-repo guide")[1].split("\n## ")[0]
+    for text in (in_repo, evolve.split("## 9. In-repo guides")[1]):
+        assert "run `make check` before every push" in text
+    assert "Every push to main" not in pages
+    assert "Toolkit 0.8.1 moves the strict claim ledger of an in-repo guide" in evolve
+    assert tuple(int(x) for x in (GUIDE / "toolkit" / "VERSION").read_text().split(".")) >= (0, 8, 1)
