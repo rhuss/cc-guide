@@ -75,6 +75,18 @@ The word "why" in the contract means "why these parts fit together", not "why Pr
 - `content/modules/ROOT/pages/index.adoc:91-93`: the three personas appear only at the end.
 - Final review: all five cold-reader questions marked answered.
 
+## Related Leak: File Citations in Reader-Facing Prose
+
+The first published version of the rewritten introduction still rendered lines like:
+
+> (`ai:README.md:9-13`, `ai:README.md:41-52`, `praxis-ai-core:docs/filters/http/security/policy.md:34`)
+
+inside the prose. The 48-page guide does this on many pages, but on the introduction it reads as a defect. A reader opening the book sees repository paths and line numbers before the first paragraph ends.
+
+Cause: `overview-contract.md:7` says "every factual sentence names its source", without saying where. Implementers put the citation inline because that is how the rest of the guide is written and how reviews spot-check a statement. The `// Sources:` block already carries the exact ranges, and `check.py` verifies that block. No checker requires the citation to be visible.
+
+Proposed fix: say "every factual sentence is covered by an exact range in the page's `// Sources:` block" and reserve inline `file:line` citations for reference and troubleshooting pages where a reader benefits from them. The start page and other orientation pages keep the block and drop the parentheses. The Praxis intro now does that; `make check` still passes.
+
 ## Workaround Applied to the Running Guide
 
 The Praxis Guide was fixed in place while this brainstorm stays open. The new start page does four things that the plugin does not yet require:
