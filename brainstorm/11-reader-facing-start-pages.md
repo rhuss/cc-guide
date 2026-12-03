@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-02
 **Status:** open
-**Issue:** filed from the Praxis Guide run
+**Issue:** filed from the Praxis Guide run; the inline citation leak is tracked separately in issue #10
 
 ## Problem Framing
 
