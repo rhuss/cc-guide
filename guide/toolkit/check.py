@@ -6,7 +6,9 @@
 """Content checks for a guide project's pages (contracts/page-conventions.md).
 
 Built-in global checks: typographic dashes, one sentence per line (AsciiDoc),
-typed versions and commits, source blocks (and their resolution at the pinned
+typed versions and commits, issue and PR references written as plain text instead of
+links (rule `plain-ref`: `owner/repo#<n>`, or a bare `#<n>` of three or more digits,
+outside code, listings, links, and URLs), source blocks (and their resolution at the pinned
 commits when .guide/cache exists), stubs (strict only), input references,
 confidential terms and links into the internal part on shareable pages, image
 alt texts with unquoted commas (AsciiDoc), and role=expand on Antora diagrams.
@@ -100,6 +102,24 @@ STUB_MARKER = "<!-- guide: moved -->"
 REGION_RE = re.compile(r"(<!--\s*guide:attr\s+[^\s>]+\s*-->).*?(<!--\s*/guide:attr\s*-->)")
 # Image embeds that can show a captured visual: Markdown images and <img src>.
 MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)|<img\b[^>]*\bsrc=\"([^\"]+)\"", re.I)
+# Issue and PR references written as plain text (rule `plain-ref`, cc-guide issue #7):
+# `owner/repo#<n>` with any number, or a bare `#<n>` with three or more digits.
+PLAIN_REF_RE = re.compile(r"(?<![\w/#&.-])(?:[\w.-]+/[\w.-]+#\d+|#\d{3,})\b")
+# Removed from a line before PLAIN_REF_RE runs, in this order: comments, generated
+# regions and macros, code and passthroughs (a quoted tool message stays verbatim),
+# then every link form whose text may name a reference, then bare URLs (fragments).
+PLAIN_REF_STRIP = (
+    re.compile(r"<!--.*?(?:-->|$)"),
+    re.compile(r"\{\{.*?\}\}"),
+    CODE_SPAN_RE,
+    re.compile(r"\bpass:[a-z,]*\[[^\]]*\]|(?<![\w+])\+[^+\s][^+]*?\+(?![\w+])"),
+    re.compile(r"!?\[(?:[^\[\]]|\[[^\[\]]*\])*\]\([^)]*\)"),          # Markdown inline links, images
+    re.compile(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]\[[^\]]*\]"),            # Markdown reference links
+    re.compile(r"<a\b[^>]*>.*?</a>", re.I),                           # HTML links
+    re.compile(r"<(?:https?|mailto):[^>\s]+>"),                       # Markdown autolinks
+    re.compile(r"(?:\b(?:https?|ftp|irc|mailto|link|xref):|\{[\w-]+\})[^\s\[]*\[[^\]]*\]"),  # AsciiDoc links
+    re.compile(r"\b(?:https?|ftp)://\S+"),
+)
 
 
 @dataclass
@@ -121,13 +141,17 @@ def _rel(path: Path, root: Path) -> str:
         return str(path)
 
 
-def _verbatim_mask(lines: list[str]) -> list[bool]:
-    """True for AsciiDoc lines inside (or delimiting) listing, literal, passthrough, comment, or table blocks."""
+def _verbatim_mask(lines: list[str], tables: bool = True) -> list[bool]:
+    """True for AsciiDoc lines inside (or delimiting) listing, literal, passthrough, comment, or table blocks.
+
+    With tables=False, table blocks stay unmasked: their cells render as prose (rule `plain-ref`)."""
     mask = []
     open_delim: str | None = None
     for line in lines:
         stripped = line.rstrip()
         m = VERBATIM_DELIM_RE.match(stripped)
+        if m and not tables and _delim_kind(stripped).endswith("===") and stripped[0] in "|,:!":
+            m = None
         if open_delim is None:
             if m:
                 open_delim = _delim_kind(stripped)
@@ -210,6 +234,13 @@ def _prose_line(line: str) -> bool:
     if BLOCK_ATTR_RE.match(s) or DIRECTIVE_RE.match(s) or HEADING_RE.match(s):
         return False
     return True
+
+
+def _plain_refs(line: str) -> list[str]:
+    """Issue and PR references in a line that no link, code span, or URL holds."""
+    for rx in PLAIN_REF_STRIP:
+        line = rx.sub(" ", line)
+    return [m.group(0) for m in PLAIN_REF_RE.finditer(line)]
 
 
 def _split_attrlist(attrlist: str) -> list[str]:
@@ -996,6 +1027,7 @@ def check_pages(root: Path, guide: guidecfg.Guide, baseline: guidecfg.Baseline,
         block = sources.find_block(text, style)
         span = _block_span(lines, block, style)
         mask = _verbatim_mask(lines) if is_adoc else [False] * len(lines)
+        code_mask = _verbatim_mask(lines, tables=False) if is_adoc else mask
         fenced = _md_fence_mask(lines) if not is_adoc else [False] * len(lines)
 
         for p in sources.check_text(text, style, rel):
@@ -1038,6 +1070,11 @@ def check_pages(root: Path, guide: guidecfg.Guide, baseline: guidecfg.Baseline,
                                          f"typed version or commit {m.group(0)!r}; use a baseline attribute"))
             if is_adoc and not mask[n - 1] and not in_block and _prose_line(line) and _sentence_problem(line):
                 out.append(Violation(rel, n + offset, "sentence-per-line", "more than one sentence on this line"))
+            if not in_block and not code_mask[n - 1] and not fenced[n - 1] \
+                    and not (is_adoc and line.lstrip().startswith("//")):
+                for ref in _plain_refs(line):
+                    out.append(Violation(rel, n + offset, "plain-ref",
+                                         f"plain issue or PR reference {ref!r}: write it as a link"))
             if not internal:
                 for term, rx in terms:
                     if rx.search(line):

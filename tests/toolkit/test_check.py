@@ -1355,3 +1355,78 @@ def test_drift_pages_include_the_front_page(emb):
     import visuals
     set_front(emb, emb_visual(emb))
     assert visuals.citing_pages(emb)["colors"] == ["../README.md"]
+
+
+# --- plain issue and PR references (issue #7) -------------------------------------
+
+
+def plain_refs(root: Path) -> list[tuple[str, int, str]]:
+    return [(v.path, v.line, v.message) for v in run(root) if v.rule == "plain-ref"]
+
+
+def test_plain_references_in_antora_prose_fail(antora):
+    body = "\n".join([
+        "The fix landed in openclaw/openclaw-enterprise#6339 last week.",
+        "See also #6875 for the follow-up.",
+        "(openclaw/openclaw#203038) tracks the rename.",
+        "Upstream o/r#12 is small but still a reference.",
+    ])
+    write(antora, f"{PAGES}/p.adoc", adoc(body))
+    found = plain_refs(antora)
+    assert [line for _, line, _ in found] == [6, 7, 8, 9]
+    assert "openclaw/openclaw-enterprise#6339" in found[0][2] and "link" in found[0][2]
+    assert "#6875" in found[1][2]
+    assert "openclaw/openclaw#203038" in found[2][2]
+
+
+def test_plain_reference_in_markdown_prose_fails(mkdocs):
+    write(mkdocs, "docs/index.md", "# P\n\n<!-- Sources:\nmini:Makefile\n-->\n\nRenamed in #203038.\n")
+    assert [line for _, line, _ in plain_refs(mkdocs)] == [7]
+
+
+def test_linked_and_quoted_references_pass(antora):
+    body = "\n".join([
+        "Short numbers like #12 are not flagged on their own.",
+        "Fixed in https://github.com/o/r/pull/6339[r#6339].",
+        "Also link:https://github.com/o/r/issues/6875[o/r#6875] and xref:admin/x.adoc#s1[setup].",
+        "Proposed in {mini-repo}/pull/6339[change request #6339].",
+        "The tool prints `fixed in o/r#6339` when it is done.",
+        "A fragment https://example.com/y#123 is part of a URL.",
+        "",
+        "[source,text]",
+        "----",
+        "see o/r#6339 and #6875",
+        "----",
+    ])
+    write(antora, f"{PAGES}/q.adoc", adoc(body, "// mini:Makefile:3-4\n// url:https://github.com/o/r/pull/6339"))
+    assert plain_refs(antora) == []
+
+
+def test_linked_references_in_markdown_pass(mkdocs):
+    body = "\n".join([
+        "Fixed in [o/r#6339](https://github.com/o/r/pull/6339).",
+        "> **Experimental: in review.** Proposed in [change request #6339](https://github.com/o/r/pull/6339).",
+        "Reference style [o/r#6875][pr] works too, as does <https://github.com/o/r/pull/6875#x>.",
+        "",
+        "```text",
+        "see o/r#6339 and #6875",
+        "```",
+        "",
+        "[pr]: https://github.com/o/r/pull/6875",
+    ])
+    write(mkdocs, "docs/index.md", f"# P\n\n<!-- Sources:\nmini:Makefile\n-->\n\n{body}\n")
+    assert plain_refs(mkdocs) == []
+
+
+def test_plain_references_in_table_cells_fail(antora):
+    """Table cells render as prose: the verbatim mask of the sentence rule must not hide them."""
+    body = "\n".join([
+        "|===",
+        "|Symptom |Cause",
+        "",
+        "| Stops with `does not have the bootstrap of upstream o/r#6339`",
+        "| The instill installs only commits that contain upstream change #6339.",
+        "|===",
+    ])
+    write(antora, f"{PAGES}/t.adoc", adoc(body))
+    assert [line for _, line, _ in plain_refs(antora)] == [10]

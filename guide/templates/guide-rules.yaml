@@ -4,6 +4,8 @@
 #   forbid:         no regex may match anywhere in each file
 #   require_order:  the first matches of these regexes must appear in this order
 # Page tasks add rules for their page before writing it, so the check fails first.
+# Global conventions (dashes, typed values, plain issue and PR references, ...) are
+# built into check.py and need no rule here.
 rules:
   - glob: "content/modules/ROOT/pages/index.adoc"
     require:

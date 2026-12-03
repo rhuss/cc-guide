@@ -181,6 +181,12 @@ def test_toolkit_0_7_ships_the_cluster_plan():
     assert (GUIDE / "toolkit" / "upstreamplan.py").is_file()
 
 
+def test_toolkit_0_8_ships_the_plain_ref_check():
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    assert _toolkit_version() >= (0, 8, 0)
+    assert "Toolkit 0.8.0 adds the `plain-ref` check" in evolve
+
+
 def _toolkit_version() -> tuple[int, ...]:
     return tuple(int(x) for x in (GUIDE / "toolkit" / "VERSION").read_text().strip().split("."))
 

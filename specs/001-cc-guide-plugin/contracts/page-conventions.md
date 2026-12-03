@@ -103,6 +103,7 @@ Exactly five admonition types with fixed meanings, mapped by each adapter:
 - No em dash or en dash characters anywhere in pages.
 - AsciiDoc only: one sentence per line (semantic line breaks).
 - Versions and commits appear only through baseline attributes or placeholders, never typed.
+- References to upstream issues, pull requests, and tickets are links, never plain `owner/repo#<n>` or `#<n>`; `make check` reports plain ones outside code, listings, links, and URLs (rule `plain-ref`, bare numbers from three digits on).
 - Shareable pages contain no links into the internal part and none of the confidential terms or patterns from `guide.yaml`.
 
 ## Front page links (embedded guides)

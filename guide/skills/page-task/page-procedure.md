@@ -28,6 +28,7 @@ Run every command from the guide project root with path arguments. Never `cd` in
    - Explanations first, then tasks. A task section opens with a short paragraph on why the reader does it, followed by numbered steps with copy-paste commands.
    - A step with an observable result ends with a check: a `Check:` line saying what the reader should see, the command listing, and an expectation comment (see the snippets below). Write an expectation whenever the result is predictable; `/guide:validate` reports checks without one as not evaluable.
    - Versions, commits, and permalinks come only from the baseline values (snippets below). Never type them.
+   - Every reference to an upstream issue, pull request, or ticket is a link (`style-rules.md` has the forms), whether or not the page cites it as a `url:` source; `make check` reports plain `#<n>` and `owner/repo#<n>` (rule `plain-ref`).
    - Use only the five admonition types with their fixed meanings: NOTE (helpful background), TIP (a shortcut or better way), IMPORTANT (must not be missed; also experimental labels), WARNING (risk of a failed step or confusing behavior), CAUTION (risk of data loss, security exposure, or an irreversible change).
    - Experimental content (an open or merged-but-unreleased upstream change request from `baseline.yaml` `change_requests`) is labeled only through the adapter's experimental snippet, with its feature name, change request number, and anchor.
    - Diagrams are separate tasks; reference an existing diagram with the adapter's image markup only.
@@ -114,7 +115,7 @@ include::ROOT:partial$experimental-in-review.adoc[]
 :feature-repo!:
 ```
 
-Use `ROOT:partial$experimental-on-main.adoc` for the merged tier. The `ROOT:` prefix makes the same include work on internal pages. The baseline note: `include::ROOT:partial$baseline-note.adoc[]`.
+Always set `:feature-repo:` (the change request's repository URL, usually the `{<source-id>-repo}` value); without it the label shows the change request number as plain text instead of a link. Use `ROOT:partial$experimental-on-main.adoc` for the merged tier. The `ROOT:` prefix makes the same include work on internal pages. The baseline note: `include::ROOT:partial$baseline-note.adoc[]`.
 
 Cross-references: `xref:admin/install.adoc[Install minisvc]`. Shareable pages never reference the `internal` module.
 
