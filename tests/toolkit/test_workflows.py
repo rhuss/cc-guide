@@ -254,3 +254,20 @@ def test_create_offers_worktree_for_working_branch():
     assert "`HOST/.git/info/exclude`" not in text
     assert "worktree remove" in text.split("## 9. Wrap-up")[1]
     assert chr(0x2014) not in text and chr(0x2013) not in text
+
+
+def test_in_repo_guide_details_in_skills_and_template():
+    create = SKILL.read_text()
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    pages = (TEMPLATES / "guide-pages.yml").read_text()
+    in_repo = create.split("### In-repo guide")[1].split("\n## ")[0]
+    assert "**Session files**: as in embedded setup step 8" in in_repo
+    assert "the leak check in CI cannot see them" in in_repo
+    assert "`{{GUIDE_DIR}}` becomes `.`; an in-repo guide uses its path inside the repository" in create
+    assert "the next push to the default branch then publishes the site" in create
+    assert "the next push to `main` then publishes" not in create
+    assert "partly scaffolded guide" in create
+    assert "untracked files inside `GUIDE` alone" in create
+    assert "the leak check in CI cannot see them" in evolve.split("## 9. In-repo guides")[1]
+    assert "In-repo guides need toolkit 0.7.0 or later" in evolve
+    assert "confidential.local.yaml" in pages

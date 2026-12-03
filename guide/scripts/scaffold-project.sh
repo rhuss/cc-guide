@@ -55,7 +55,7 @@ if [[ $in_repo -eq 1 && $toolkit_only -eq 0 ]]; then
     exit 2
   fi
   if [[ -d "$dir" && ! -f "$dir/guide.yaml" && ! -f "$dir/tools/guide/adapter.yaml" \
-        && -n "$(ls -A "$dir" 2>/dev/null)" ]]; then
+        && -n "$(ls -A "$dir" 2>/dev/null | grep -vx '.DS_Store')" ]]; then
     echo "$dir exists, is not empty, and is not a guide project; choose another guide subdirectory" >&2
     exit 2
   fi
@@ -68,7 +68,7 @@ if [[ $embedded -eq 1 && $toolkit_only -eq 0 ]]; then
   fi
   # A directory with guide.yaml or a vendored toolkit is a (partly) scaffolded guide: resume it.
   if [[ -d "$dir" && ! -f "$dir/guide.yaml" && ! -f "$dir/tools/guide/adapter.yaml" \
-        && -n "$(ls -A "$dir" 2>/dev/null)" ]]; then
+        && -n "$(ls -A "$dir" 2>/dev/null | grep -vx '.DS_Store')" ]]; then
     echo "$dir exists, is not empty, and is not a guide project; choose another guide subdirectory" >&2
     exit 2
   fi

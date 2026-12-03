@@ -151,3 +151,23 @@ def test_visual_reference_accepted(guide):
     errors, stats = ledger.check(guide)
     assert errors == []
     assert stats["claims"] == 4
+
+
+def test_in_repo_ledger_lives_in_the_guide_root(mini_host):
+    """brainstorm/11-in-repo-guide: an in-repo guide has no internal part, so its claim
+    ledger must not recreate internal/ in the host repository."""
+    import guidecfg
+    import yaml
+    from conftest import make_embedded_guide
+    host, commit = mini_host
+    root = make_embedded_guide(host, commit)
+    data = yaml.safe_load((root / "guide.yaml").read_text())
+    data.pop("embedded")
+    (root / "guide.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    adapter = guidecfg.load_adapter(root)
+    assert guidecfg.in_repo_guide(root)
+    assert ledger.default_ledger(root, adapter) == root / "ledger" / "claims.md"
+    # an in-repo guide that keeps an internal part (moved in by hand) keeps its ledger there
+    data["internal"] = {**(data.get("internal") or {}), "enabled": True}
+    (root / "guide.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
+    assert ledger.default_ledger(root, adapter) == root / adapter.internal_root / "claim-ledger.md"

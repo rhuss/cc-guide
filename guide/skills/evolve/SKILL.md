@@ -132,6 +132,8 @@ An in-repo guide is an Antora or MkDocs guide in a subdirectory of a repository 
 
 - **Inputs** (section 4 step 5): a confidential input is registered as `local:<id>` in `inputs.yaml`, with its real location only under `inputs` in `confidential.local.yaml` (git-ignored). Run summaries and findings name it by id only (`runs.py` masks the real locations).
 - **Confidential terms and patterns** go to `confidential.local.yaml`, never into `guide.yaml`, also when `--adopt` writes `guide.yaml` for an in-repo guide (section 3 step 4).
+- **Toolkit**: In-repo guides need toolkit 0.7.0 or later; older toolkits reject `local:` inputs and ignore `confidential.local.yaml` outside embedded guides. Offer the refresh of section 4 step 1 first.
+- **Leak check in CI**: the terms in `confidential.local.yaml` are never committed, so the leak check in CI cannot see them; with GitHub Pages on, remind the author to run `make check` before pushing to the default branch.
 - Everything else (drift, impact set, baseline) works as for a guide in its own repository; the repository is no `self` source unless the guide pins it like any other source.
 
 ## Resume

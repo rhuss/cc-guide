@@ -1061,11 +1061,23 @@ def in_repo(tmp_path: Path) -> Path:
     return make_gfm_guide(root)
 
 
-def test_in_repo_guide_detection(tmp_path, render_fixture_guide):
+def test_in_repo_guide_detection(tmp_path, monkeypatch):
     root = in_repo(tmp_path)
     assert guidecfg.in_repo_guide(root)
     assert not guidecfg.in_repo_guide(root.parent.parent)        # the repository root itself
-    assert not guidecfg.in_repo_guide(render_fixture_guide)       # not inside any git repository
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # never look above tmp_path, even when the temporary directory sits inside a repository
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert not guidecfg.in_repo_guide(outside)                    # not inside any git repository
+
+
+def test_local_confidential_file_ignored_at_own_repository_root(tmp_path):
+    root = make_gfm_guide(tmp_path / "own")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write_local(root, {"confidential_terms": ["Stray Term"]})
+    assert not guidecfg.in_repo_guide(root)
+    assert "Stray Term" not in guidecfg.load_guide(root).confidential_terms
 
 
 def test_in_repo_guide_reads_local_confidential(tmp_path):

@@ -232,3 +232,13 @@ def test_in_repo_scaffold_refuses_unrelated_directory(tmp_path):
     proc = run(REPO / "guide/scripts/scaffold-project.sh", "--format", "mkdocs", "--title", "T", "--in-repo", target)
     assert proc.returncode == 2 and "not a guide project" in proc.stderr
     assert sorted(p.name for p in target.iterdir()) == ["notes.txt"]
+
+
+@pytest.mark.parametrize("fmt, flag", [("antora", "--in-repo"), ("gfm", "--embedded")])
+def test_scaffold_treats_a_directory_with_only_ds_store_as_empty(tmp_path, fmt, flag):
+    target = tmp_path / "guide"
+    target.mkdir()
+    (target / ".DS_Store").write_bytes(b"\0")
+    proc = run(REPO / "guide/scripts/scaffold-project.sh", "--format", fmt, "--title", "T", flag, target)
+    assert proc.returncode == 0, proc.stderr
+    assert (target / "tools" / "guide" / "adapter.yaml").is_file()

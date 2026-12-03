@@ -12,6 +12,8 @@
 #
 # Until then the deploy job fails. The build needs no tokens: make site builds from the
 # committed pages and the attributes in baseline.yaml and fetches no source.
+# Confidential terms kept in confidential.local.yaml (guides inside a repository) are never
+# committed, so this leak check cannot see them: run make check before pushing.
 name: guide pages
 
 on:
