@@ -10,7 +10,7 @@ Archived sessions (spec created or implemented) live in `brainstorm/attic/`.
 |---|------|-------|--------|------|-------|
 | 03 | 2026-10-15 | strict-claim-ledger | parked | - | - |
 | 10 | 2026-11-23 | antora-embedded-guide | parked | - | - |
-| 11 | 2026-12-02 | reader-facing-start-pages | open | - | cc-guide issue |
+| 11 | 2026-12-02 | reader-facing-start-pages | open | - | [#9](https://github.com/rhuss/cc-guide/issues/9) |
 
 ## Open Threads
 - Should the ledger page appear in the internal navigation (`internal/modules/internal/nav.adoc`), or stay an unlisted page? (from #03)
