@@ -92,7 +92,7 @@ Approach A. A guide has one project theme in its backend's own options; theme pa
 - Pluggable backends themselves (separate brainstorm; this feature only keeps the theme contract compatible with them).
 - Packs hosted outside the central repository.
 - Designing the actual debaser theme.
-- The repeated name in the Antora header ("debaser" wordmark next to "debaser Guide" site title): a separate fix with its own issue.
+- The repeated name in the Antora header ("debaser" wordmark next to "debaser Guide" site title): a separate fix, [#11](https://github.com/rhuss/cc-guide/issues/11).
 
 ## Open Questions
 
