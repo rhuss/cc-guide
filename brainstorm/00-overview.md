@@ -1,6 +1,6 @@
 # Brainstorm Overview
 
-Last updated: 2026-12-03
+Last updated: 2026-12-12
 
 Archived sessions (spec created or implemented) live in `brainstorm/attic/`.
 
@@ -11,6 +11,7 @@ Archived sessions (spec created or implemented) live in `brainstorm/attic/`.
 | 03 | 2026-10-15 | strict-claim-ledger | parked | - | - |
 | 10 | 2026-11-23 | antora-embedded-guide | parked | - | - |
 | 11 | 2026-12-02 | reader-facing-start-pages | resolved | - | [#9](https://github.com/rhuss/cc-guide/issues/9) |
+| 13 | 2026-12-12 | theme-packs | active | - | - |
 
 ## Open Threads
 - Should the ledger page appear in the internal navigation (`internal/modules/internal/nav.adoc`), or stay an unlisted page? (from #03)
@@ -29,6 +30,14 @@ Archived sessions (spec created or implemented) live in `brainstorm/attic/`.
 - Scaffold: an Antora embedded overlay (no `internal` module, no `site-internal.yml`, branding asked). (from #10)
 - Evolve: hand edits of the region, impact set naming the README, retargeting to site URLs. (from #10)
 - Spec work: amend `specs/005-embedded-guide` (FR-004, FR-005, FR-008a, FR-009, FR-010, FR-029) or write a new spec that extends it. (from #10)
+- Name, owner, and location of the central theme repository, and how `create` fetches its index (and what it does offline). (from #13)
+- The color-role vocabulary of the design intent, and how each role maps to Antora CSS and Material palette options. (from #13)
+- Where the project theme lives in the guide project and its file layout per backend. (from #13)
+- How the new theme setting relates to today's `branding.color` and `branding.theme`, and the migration path for guides that use them. (from #13)
+- How pack preview images are produced and how the adoption skill renders its preview. (from #13)
+- Versioning of packs and of the adapter contract a variant targets, and what happens when the guide's pinned UI bundle moves. (from #13)
+- How validation checks a project theme (allowed keys per backend, font files and licenses, contrast of the color roles). (from #13)
+- Whether a pack can carry a logo or favicon, or whether those stay in the `branding` block. (from #13)
 
 ## Parked Ideas
 - Strict rigor without a claim ledger (#03)
