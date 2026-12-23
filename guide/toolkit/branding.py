@@ -26,6 +26,10 @@ the bundle contract, and the fonts (fonts/, with the manifest fonts.yaml) come f
 tools/guide/branding/ (vendored by scaffold-project.sh), or from
 guide/adapters/antora/branding/ inside the plugin source tree.
 
+A project theme (theme/theme.yaml, tools/guide/theme.py) joins the same overlay as
+theme/guide-theme.css with the theme's files next to it; it replaces `theme` and `color`,
+and the logo text is then set in the theme's heading font and header text color.
+
 Usage:
   uv run tools/guide/branding.py validate [--root DIR]
       one `location: message` line per problem (exit 1), then `location: warning: ...` lines
@@ -52,6 +56,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
+
+import theme as project_theme
 
 KEYS = ("logo_text", "wordmark", "logo", "logo_alt", "footer", "favicon", "color", "theme")
 LOGO_KEYS = ("logo_text", "wordmark", "logo")
@@ -82,6 +88,8 @@ FAVICON_STEM = "img/favicon-guide"
 THEME_CSS = "css/theme-neutral.css"
 HEAD_STYLES = "partials/head-styles.hbs"
 FONT_DIR = "font"
+PROJECT_THEME_DIR = "theme"     # the project theme in the overlay (_/theme/ of the site)
+PROJECT_THEME_CSS = f"{PROJECT_THEME_DIR}/{project_theme.GENERATED_CSS}"
 MANIFEST = "fonts.yaml"
 OFL = "OFL.txt"
 
@@ -335,7 +343,8 @@ def _check_block(root: Path, raw: Any, fmt: str, adapter_keys: list[str], proble
         problems.append((f"{BLOCK}.theme", f"must be neutral or stock (got {got})"))
     # Outlined text needs the vendored fonts: the wordmark always, logo_text under neutral.
     outlined = {k: v for k, v in texts.items() if k == "wordmark" or neutral}
-    if neutral or has_mark:
+    # A project theme with a font draws the logo text itself; theme.glyph_problems checks it.
+    if (neutral or has_mark) and not _theme_draws_logo(root):
         problems.extend(check_fonts(root))
         try:
             manifest = load_manifest()
@@ -346,6 +355,27 @@ def _check_block(root: Path, raw: Any, fmt: str, adapter_keys: list[str], proble
                 for ch in missing_glyphs(text, manifest):
                     problems.append((f"{BLOCK}.{key}",
                                      f'no glyph for "{ch}" (U+{ord(ch):04X}) in Red Hat Display'))
+
+
+def _project_theme(root: Path) -> project_theme.Theme | None:
+    """The project theme of a guide; None without one, for one that sets nothing (it then
+    changes no output), and for an invalid one (theme.check_guide reports it)."""
+    if not project_theme.exists(root):
+        return None
+    try:
+        theme = project_theme.load(root)
+    except ValueError:
+        return None
+    return None if theme.empty else theme
+
+
+def _theme_draws_logo(root: Path) -> bool:
+    if not project_theme.exists(root):
+        return False
+    try:
+        return project_theme.logo_font(project_theme.load(root)) is not None
+    except ValueError:
+        return True                     # reported by theme.check_guide
 
 
 def overlay_files(root: Path, problems: Pairs | None = None) -> list[str]:
@@ -390,8 +420,10 @@ def overlay_files(root: Path, problems: Pairs | None = None) -> list[str]:
     return sorted(files)
 
 
-def generated_files(raw: Any, extra_css: bool) -> dict[str, str]:
-    """Overlay paths the renderer generates, mapped to the setting that produces them."""
+def generated_files(raw: Any, extra_css: bool, theme: project_theme.Theme | None = None,
+                    theme_files: list[str] | None = None) -> dict[str, str]:
+    """Overlay paths the renderer generates, mapped to the setting that produces them.
+    theme is the guide's project theme (not an empty one) and theme_files its files."""
     out: dict[str, str] = {}
     if isinstance(raw, dict):
         logo_key = ("wordmark" if raw.get("wordmark") is not None
@@ -421,6 +453,13 @@ def generated_files(raw: Any, extra_css: bool) -> dict[str, str]:
             for name in names:
                 out[f"{FONT_DIR}/{name}"] = "branding.theme"
             out.setdefault(HEAD_META, "branding.theme")
+    if theme is not None:
+        source = project_theme.THEME_FILE
+        out[PROJECT_THEME_CSS] = source
+        out.update({f"{PROJECT_THEME_DIR}/{rel}": source for rel in theme_files or []})
+        if theme.fonts:
+            out[HEAD_STYLES] = source
+        out.setdefault(HEAD_META, source)
     if extra_css and HEAD_META not in out:
         out[HEAD_META] = f"{OVERLAY}/{EXTRA_CSS}"
     return out
@@ -455,9 +494,11 @@ def check(root: Path, raw: Any, fmt: str, adapter_keys: list[str]) -> tuple[Pair
     if fmt != "antora":
         return problems, warnings
     files = overlay_files(root, problems)
-    if raw is not None or os.path.lexists(root / OVERLAY):
+    theme = _project_theme(root)
+    if raw is not None or os.path.lexists(root / OVERLAY) or theme is not None:
         _check_playbooks(root, problems)
-    generated = generated_files(raw, EXTRA_CSS in files)
+    generated = generated_files(raw, EXTRA_CSS in files, theme,
+                                project_theme.published_files(root / project_theme.THEME_DIR) if theme else None)
     for rel in files:
         if rel in generated:
             warnings.append((f"{OVERLAY}/{rel}", f"shadows the file generated for {generated[rel]}"))
@@ -614,26 +655,49 @@ TEXT_ATTRS = (f'transform="translate({TEXT_X} {TEXT_Y})"', f'fill="{TEXT_FILL}"'
               f'font-weight="{LOGO_TEXT_WEIGHT}"')
 
 
-def logo_svg(text: str, theme: str = "stock") -> str:
+@dataclass
+class LogoFont:
+    """The face of a project theme that the logo text is drawn with."""
+    path: Path
+    family: str
+    license: str        # relative to the guide root, for the notice in the SVG file
+    weight: int         # the wanted weight; a variable font is instanced at the closest one
+
+
+def _logo_font(root: Path, theme: project_theme.Theme | None, weight: int) -> LogoFont | None:
+    """The theme's logo font at weight; None when Red Hat Display stays."""
+    font = project_theme.logo_font(theme) if theme else None
+    if font is None:
+        return None
+    base = Path(root) / project_theme.THEME_DIR
+    return LogoFont(base / project_theme.closest_face(font, weight).file, font.family,
+                    f"{project_theme.THEME_DIR}/{font.license}", weight)
+
+
+def logo_svg(text: str, theme: str = "stock", font: LogoFont | None = None, fill: str = TEXT_FILL) -> str:
     """The Red Hat logo layout with text instead of "Demo Platform" (logo-text.svg.tmpl).
 
     Stock: the template's <text> element; textLength with lengthAdjust="spacingAndGlyphs"
     makes the text exactly as wide as the estimate, whatever font the viewer picks, so it
     never runs past the viewBox. Neutral: the <text> element is replaced by the text's
     outlines in Red Hat Display at the template's position, size, fill, and weight, and
-    the viewBox width follows the real advance width.
+    the viewBox width follows the real advance width. font, the logo font of a project
+    theme, draws outlines in that font instead; fill is the text color. The hat and the
+    Red Hat wordmark keep their colors.
     """
     template = (asset_dir() / "logo-text.svg.tmpl").read_text()
-    if theme == "neutral":
+    if theme == "neutral" or font is not None:
         elements = TEXT_ELEMENT_RE.findall(template)
         if len(elements) != 1 or not all(attr in elements[0] for attr in TEXT_ATTRS):
             raise ValueError("logo-text.svg.tmpl: expected exactly one <text> element with "
                              + ", ".join(TEXT_ATTRS))
-        paths, advance, _, right = _outline(text, LOGO_TEXT_WEIGHT)
-        body = TEXT_ELEMENT_RE.sub(lambda _: _outline_notice() + _glyph_group(paths, TEXT_X, str(TEXT_Y)),
+        paths, advance, _, right = _outline(text, LOGO_TEXT_WEIGHT, font=font)
+        body = TEXT_ELEMENT_RE.sub(lambda _: _outline_notice(font) + _glyph_group(paths, TEXT_X, str(TEXT_Y), fill),
                                    template)
         width = max(MIN_VIEWBOX, math.ceil(TEXT_X + max(advance, right) + TEXT_PAD))
         return _fill(body, {"VIEWBOX_WIDTH": str(width)})
+    if fill != TEXT_FILL:
+        template = TEXT_ELEMENT_RE.sub(lambda m: m.group(0).replace(f'fill="{TEXT_FILL}"', f'fill="{fill}"'), template)
     width = text_width(text)
     return _fill(template, {
         "TEXT": _xml(text),
@@ -657,29 +721,61 @@ def _display(weight: int) -> Any:
     return _INSTANCES[key]
 
 
+def _instance(font: LogoFont) -> Any:
+    """A project theme's logo font as a static fontTools font (cached like _display)."""
+    path = font.path.resolve()
+    key = (str(path), path.stat().st_mtime_ns, font.weight)
+    if key not in _INSTANCES:
+        from fontTools.ttLib import TTFont
+        from fontTools.varLib.instancer import instantiateVariableFont
+        loaded = TTFont(path)
+        axis = next((a for a in loaded["fvar"].axes if a.axisTag == "wght"), None) if "fvar" in loaded else None
+        if axis is not None:
+            weight = min(max(font.weight, axis.minValue), axis.maxValue)
+            loaded = instantiateVariableFont(loaded, {"wght": weight}, inplace=False)
+        _INSTANCES[key] = loaded
+    return _INSTANCES[key]
+
+
+def _cap_height(font: Any) -> float:
+    """The height of the capitals in font units: OS/2 sCapHeight, which old fonts lack,
+    else the height of the H, else the usual 70 percent of the em."""
+    height = getattr(font["OS/2"], "sCapHeight", 0) if "OS/2" in font else 0
+    if height:
+        return height
+    from fontTools.pens.boundsPen import BoundsPen
+    glyphs, name = font.getGlyphSet(), font.getBestCmap().get(ord("H"))
+    pen = BoundsPen(glyphs)
+    if name:
+        glyphs[name].draw(pen)
+    return pen.bounds[3] if pen.bounds else font["head"].unitsPerEm * 0.7
+
+
 def _num(value: float) -> str:
     """A path coordinate: at most two decimals, no trailing zeros, never -0."""
     text = f"{value:.2f}".rstrip("0").rstrip(".")
     return "0" if text in ("", "-0") else text
 
 
-def _outline(text: str, weight: int, x0: float = 0.0) -> tuple[list[str], float, float, float]:
+def _outline(text: str, weight: int, x0: float = 0.0,
+             font: LogoFont | None = None) -> tuple[list[str], float, float, float]:
     """outline() starting at x0, plus the horizontal ink extent (left, right) of the drawn
-    glyphs, which can reach past the advance width (a "j" starts left of x0)."""
+    glyphs, which can reach past the advance width (a "j" starts left of x0). font replaces
+    Red Hat Display."""
     from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.svgPathPen import SVGPathPen
     from fontTools.pens.transformPen import TransformPen
-    font = _display(weight)
-    cmap = font.getBestCmap()
-    glyphs = font.getGlyphSet()
-    scale = FONT_SIZE / font["head"].unitsPerEm
+    face = _instance(font) if font else _display(weight)
+    cmap = face.getBestCmap()
+    glyphs = face.getGlyphSet()
+    scale = FONT_SIZE / face["head"].unitsPerEm
     x = x0
     left, right = x0, x0
     paths: list[str] = []
     for ch in text:
         name = cmap.get(ord(ch))
         if name is None:
-            raise ValueError(f'no glyph for "{ch}" (U+{ord(ch):04X}) in Red Hat Display')
+            raise ValueError(f'no glyph for "{ch}" (U+{ord(ch):04X}) in {font.family if font else "Red Hat Display"}')
         transform = (scale, 0, 0, -scale, x, 0)
         pen = SVGPathPen(glyphs, ntos=_num)
         glyphs[name].draw(TransformPen(pen, transform))
@@ -703,31 +799,35 @@ def outline(text: str, weight: int) -> tuple[list[str], float]:
 
 
 
-def _glyph_group(paths: list[str], x: int, y: str) -> str:
+def _glyph_group(paths: list[str], x: int, y: str, fill: str = TEXT_FILL) -> str:
     body = "".join(f'<path d="{d}"/>' for d in paths)
-    return f'<g transform="translate({x} {y})" fill="{TEXT_FILL}">{body}</g>'
+    return f'<g transform="translate({x} {y})" fill="{fill}">{body}</g>'
 
 
-def _outline_notice() -> str:
+def _outline_notice(font: LogoFont | None = None) -> str:
+    if font is not None:                # "--" would end the comment
+        family = re.sub(r"-(?=-)", "- ", font.family)
+        return f"<!-- Text outlines rendered from the font {family} (license: {re.sub(r'-(?=-)', '- ', font.license)}). -->"
     release = load_manifest().get("release", "")
     return (f"<!-- Text outlines rendered from Red Hat Display, release {release} "
             "(https://github.com/RedHatOfficial/RedHatFont), SIL Open Font License 1.1. -->")
 
 
-def wordmark_svg(text: str) -> str:
+def wordmark_svg(text: str, font: LogoFont | None = None, fill: str = TEXT_FILL) -> str:
     """The wordmark logo: text outlined in Red Hat Display Medium, white, without the Red
     Hat hat, at the stock logo height and text size, with the capitals centered
     vertically (the stock logo's baseline 149 belongs to its lower row; research R8). Ink
     that reaches left of the first glyph's origin shifts the text right, and the width
-    covers both the advance and the ink, so no glyph is clipped."""
-    paths, advance, left, right = _outline(text, WORDMARK_WEIGHT)
+    covers both the advance and the ink, so no glyph is clipped. A project theme gives
+    another font and color."""
+    paths, advance, left, right = _outline(text, WORDMARK_WEIGHT, font=font)
     shift = math.ceil(-left) if left < 0 else 0
-    font = _display(WORDMARK_WEIGHT)
-    cap = font["OS/2"].sCapHeight * FONT_SIZE / font["head"].unitsPerEm
+    face = _instance(font) if font else _display(WORDMARK_WEIGHT)
+    cap = _cap_height(face) * FONT_SIZE / face["head"].unitsPerEm
     baseline = _num((LOGO_HEIGHT + cap) / 2)
     width = math.ceil(shift + max(advance, right))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {LOGO_HEIGHT}">'
-            f"{_outline_notice()}{_glyph_group(paths, shift, baseline)}</svg>\n")
+            f"{_outline_notice(font)}{_glyph_group(paths, shift, baseline, fill)}</svg>\n")
 
 
 def theme_css(manifest: dict | None = None) -> str:
@@ -768,19 +868,24 @@ def footer_partial(footer: str | dict) -> str:
     return f'<footer class="footer"><p class="guide-footer">{body}</p></footer>\n'
 
 
-def head_meta(favicon_link: str, color: bool, extra_css: bool, neutral: bool = False) -> str:
-    """partials/head-meta.hbs: the favicon link, then branding.css, theme-neutral.css, and
-    extra.css after site.css."""
+def head_meta(favicon_link: str, color: bool, extra_css: bool, neutral: bool = False,
+              theme: project_theme.Theme | None = None) -> str:
+    """partials/head-meta.hbs: the favicon link, then branding.css, theme-neutral.css, the
+    project theme's stylesheets, and extra.css after site.css."""
     lines = [favicon_link]
     if color:
         lines.append('<link rel="stylesheet" href="{{{uiRootPath}}}/css/branding.css">')
     if neutral:
         lines.append('<link rel="stylesheet" href="{{{uiRootPath}}}/css/theme-neutral.css">')
+    if theme is not None:
+        lines += [f'<link rel="stylesheet" href="{{{{{{uiRootPath}}}}}}/{rel}">' for rel in
+                  [PROJECT_THEME_CSS] + [f"{PROJECT_THEME_DIR}/{sheet}" for sheet in theme.stylesheets]]
     if extra_css:
         lines.append('<link rel="stylesheet" href="{{{uiRootPath}}}/css/extra.css">')
     return "\n".join(lines) + "\n"
 
 
+RESTORED_TEXT = "#151515"       # the accent_restore_selectors value that is the text color
 STOCK_FAVICON = '<link rel="icon" href="{{uiRootPath}}/img/favicon.ico" type="image/x-icon">'
 # partials/head-styles.hbs for the neutral theme: the stock partial (contract rule
 # head-styles-stock) without its three Google Fonts links, so a neutral site makes no
@@ -810,6 +915,53 @@ def accent_css(color: str, hover: str, contract: dict | None = None) -> str:
         lines.append(f"{entry['selector']} {{ {entry['property']}: {hover}; }}")
     for entry in contract.get("accent_restore_selectors") or []:
         lines.append(f"{entry['selector']} {{ {entry['property']}: {entry['value']}; }}")
+    return "\n".join(lines) + "\n"
+
+
+def project_theme_css(theme: project_theme.Theme, adapter: project_theme.AdapterTheme,
+                      contract: dict | None = None) -> str:
+    """theme/guide-theme.css: the theme's fonts, then its options on the contract's
+    theme_selectors, accent selectors, and font selectors. It loads after css/site.css, so
+    the same selectors win without !important.
+
+    Colors apply on screen only, so the bundle's print rules stay as they are. Without
+    accent_hover the hover shade follows the accent, as `color` does in spec 002.
+    """
+    contract = load_contract() if contract is None else contract
+    selectors = contract.get("theme_selectors") or {}
+    colors = theme.colors
+    rules: list[tuple[str, str, str, str]] = []         # (media, selector, property, value)
+
+    def current(name: str) -> str:
+        return colors.get(name) or adapter.colors[name].default
+
+    for option, entries in selectors.items():
+        value = colors.get(option)
+        for entry in entries if value is not None else []:
+            shown = value
+            if isinstance(value, project_theme.Rule):
+                shown = f"inset 0 -{value.width}px 0 {value.color}"
+            elif entry.get("mix"):
+                other, share = entry["mix"]
+                shown = project_theme.mix(value, current(other), share)
+            rules.append((entry.get("media", "screen"), entry["selector"], entry["property"], shown))
+    accent = colors.get("accent")
+    hover = colors.get("accent_hover") or (hover_shade(accent) if accent else None)
+    for key, value in (("accent_selectors", accent), ("accent_hover_selectors", hover)):
+        if value:
+            rules += [("screen", e["selector"], e["property"], value) for e in contract.get(key) or []]
+    if accent or hover or "text" in colors:
+        for entry in contract.get("accent_restore_selectors") or []:
+            # The active table-of-contents entry has the text color, an unresolved link its red.
+            value = colors.get("text", entry["value"]) if entry["value"] == RESTORED_TEXT else entry["value"]
+            rules.append(("screen", entry["selector"], entry["property"], value))
+    lines = ["/* Generated by tools/guide/branding.py from theme/theme.yaml; do not edit. */"]
+    lines += project_theme.font_face_css(theme).splitlines()
+    lines += [f"@media {media} {{ {selector} {{ {prop}: {value}; }} }}" for media, selector, prop, value in rules]
+    if theme.fonts:
+        for role in project_theme.ROLES:
+            lines += [f"{e['selector']} {{ font-family: {project_theme.font_stack(theme, role)}; }}"
+                      for e in selectors.get(f"{role}_font") or []]
     return "\n".join(lines) + "\n"
 
 
@@ -869,6 +1021,7 @@ def render(root: Path, view: str) -> Path:
     root = Path(root).resolve()
     raw, fmt = load_block(root)
     problems, _ = check(root, raw, fmt, adapter_keys(root, fmt))
+    problems = problems + project_theme.check_guide(root)[0]
     if problems:
         raise ValueError("\n".join(f"{loc}: {msg}" for loc, msg in problems))
     brand = resolve(root, raw)
@@ -879,14 +1032,15 @@ def render(root: Path, view: str) -> Path:
     staged = base / f"{view}.tmp-{os.getpid()}"
     shutil.rmtree(staged, ignore_errors=True)
     try:
-        _render_into(staged, final, root, brand, overlay)
+        _render_into(staged, final, root, brand, overlay, _project_theme(root))
     except BaseException:
         shutil.rmtree(staged, ignore_errors=True)    # never leave a half-written overlay behind
         raise
     return final / "ui"
 
 
-def _render_into(staged: Path, final: Path, root: Path, brand: Resolved | None, overlay: list[str]) -> None:
+def _render_into(staged: Path, final: Path, root: Path, brand: Resolved | None, overlay: list[str],
+                 theme: project_theme.Theme | None = None) -> None:
     """Write the merged overlay of render() into staged, then swap it into final."""
     extra = EXTRA_CSS in overlay
     ui = staged / "ui"
@@ -896,13 +1050,15 @@ def _render_into(staged: Path, final: Path, root: Path, brand: Resolved | None, 
     favicon_link = STOCK_FAVICON
     color = favicon = neutral = False
     manifest: dict | None = None
+    fill = theme.colors.get("header_text", TEXT_FILL) if theme else TEXT_FILL
     if brand is not None:
         if brand.logo:
             generated[LOGO_FILE] = brand.logo.read_bytes()
         elif brand.wordmark:
-            generated[LOGO_FILE] = wordmark_svg(brand.wordmark)
+            generated[LOGO_FILE] = wordmark_svg(brand.wordmark, _logo_font(root, theme, WORDMARK_WEIGHT), fill)
         else:
-            generated[LOGO_FILE] = logo_svg(brand.logo_text, brand.theme)
+            generated[LOGO_FILE] = logo_svg(brand.logo_text, brand.theme, _logo_font(root, theme, LOGO_TEXT_WEIGHT),
+                                            fill)
         generated[ALT_HELPER] = alt_helper(brand.alt)
         if brand.footer != "rhdp":
             generated[FOOTER_PARTIAL] = footer_partial(brand.footer)
@@ -921,8 +1077,15 @@ def _render_into(staged: Path, final: Path, root: Path, brand: Resolved | None, 
             generated[HEAD_STYLES] = NEUTRAL_HEAD_STYLES
             for name in font_files(manifest):
                 generated[f"{FONT_DIR}/{name}"] = (fonts_dir() / name).read_bytes()
-    if color or favicon or extra or neutral:
-        generated[HEAD_META] = head_meta(favicon_link, color, extra, neutral)
+    if theme is not None:
+        base = root / project_theme.THEME_DIR
+        generated[PROJECT_THEME_CSS] = project_theme_css(theme, project_theme.guide_adapter(root, "antora"))
+        for rel in project_theme.published_files(base):
+            generated[f"{PROJECT_THEME_DIR}/{rel}"] = (base / rel).read_bytes()
+        if theme.fonts:
+            generated[HEAD_STYLES] = NEUTRAL_HEAD_STYLES
+    if color or favicon or extra or neutral or theme is not None:
+        generated[HEAD_META] = head_meta(favicon_link, color, extra, neutral, theme)
     for rel, data in generated.items():
         _write(ui, rel, data)
     for rel in overlay:

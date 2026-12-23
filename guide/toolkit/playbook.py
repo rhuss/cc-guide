@@ -11,12 +11,17 @@ dist, and the preview) asks this script for its playbook before Antora runs:
 - It first checks the guide.yaml branding block and the overlay directory
   ui/supplemental/ (tools/guide/branding.py). Problems and warnings go to stderr; on a
   problem nothing is printed and the exit status is 1, so the build stops before Antora.
+  The project theme in theme/ (tools/guide/theme.py) is checked the same way.
 - For a branded guide, or one with ui/supplemental/, it renders the view's overlay into
   build/branding/<view>/ui/ and writes build/playbook.yml (or playbook-internal.yml): a
   copy of site.yml (site-internal.yml) with ui.supplemental_files pointing at that
   directory, output.clean: true (no page of an earlier build survives), and, when
   branded, site.keys.navbar_logo: guide (Antora camelCases playbook keys, so the UI
   templates see site.keys.navbarLogo and show img/logo-guide.svg).
+- A guide with a project theme gets the same overlay and playbook, also without a branding
+  block (navbar_logo is then left alone), and build/theme/theme.json with the theme's PDF
+  values for tools/guide/print-pdf.mjs. A theme that sets nothing changes no page and
+  needs no generated playbook.
 - Antora cannot read `url: .` inside a linked worktree, where `.git` is a file. There
   the generated playbook points every `url: .` content source at the main repository
   with `branches: <worktree branch>` and `worktrees: <worktree name>`.
@@ -30,7 +35,7 @@ dist, and the preview) asks this script for its playbook before Antora runs:
   destinations, a local UI bundle, Antora and AsciiDoc extensions, and runtime.cache_dir
   become absolute in every generated playbook.
 
-Without branding, overlay, or linked worktree the committed site.yml / site-internal.yml
+Without branding, overlay, project theme, or linked worktree the committed site.yml / site-internal.yml
 is used as is and nothing is written.
 
 Usage: uv run tools/guide/playbook.py path [--internal] [--root DIR]   (prints the path)
@@ -47,12 +52,14 @@ import yaml
 
 import branding
 import guidecfg
+import theme as project_theme
 
 URL_RE = guidecfg.URL_RE
 
 
 class BrandingProblems(Exception):
-    """The branding block or the overlay directory is invalid; lines holds the report."""
+    """The branding block, the overlay directory, or the project theme is invalid; lines
+    holds the report."""
 
     def __init__(self, lines: list[str]):
         self.lines = lines
@@ -107,25 +114,34 @@ def _absolute(value: str, base: Path) -> str:
 
 
 def path(root: Path, internal: bool = False) -> Path:
-    """The playbook to build from; generated for branded, overlaid, or linked-worktree guides.
+    """The playbook to build from; generated for branded, themed, overlaid, or
+    linked-worktree guides.
 
-    Raises BrandingProblems when the branding block or the overlay is invalid; warnings
-    are printed to stderr.
+    Raises BrandingProblems when the branding block, the overlay, or the project theme is
+    invalid; warnings are printed to stderr.
     """
     root = Path(root).resolve()
     name = "site-internal.yml" if internal else "site.yml"
     source = root / name
     problems, warnings = branding.check_guide(root)
+    theme_problems, theme_warnings = project_theme.check_guide(root)
+    problems = problems + [f"{loc}: {msg}" for loc, msg in theme_problems]
+    warnings = warnings + [f"{loc}: warning: {msg}" for loc, msg in theme_warnings]
     for line in warnings:
         print(line, file=sys.stderr)
     if problems:
         raise BrandingProblems(problems)
     raw, _ = branding.load_block(root)
     branded = raw is not None
+    themed = False
+    if project_theme.exists(root):
+        theme = project_theme.load(root)
+        project_theme.write_pdf_info(root, theme)
+        themed = not theme.empty
     overlaid = os.path.lexists(root / branding.OVERLAY)
     linked = is_linked_worktree(root)
     prefix = _repo_prefix(root)
-    if not (branded or overlaid or linked or prefix):
+    if not (branded or themed or overlaid or linked or prefix):
         return source
 
     data = yaml.safe_load(source.read_text()) or {}
@@ -176,7 +192,7 @@ def path(root: Path, internal: bool = False) -> Path:
         ui["supplemental_files"] = _absolute(ui["supplemental_files"], root)
 
     reasons = []
-    if branded or overlaid:
+    if branded or themed or overlaid:
         overlay = branding.render(root, "internal" if internal else "shareable")
         data["ui"] = {**ui, "supplemental_files": str(overlay)}
         # Pages from earlier builds (renamed pages, a build from before the branding)
@@ -186,8 +202,10 @@ def path(root: Path, internal: bool = False) -> Path:
             site = data.setdefault("site", {})
             site["keys"] = {**(site.get("keys") or {}), "navbar_logo": "guide"}
             reasons.append("branding")
-        else:
+        elif overlaid:
             reasons.append("ui/supplemental")
+        if themed:
+            reasons.append("project theme")
     if linked:
         reasons.append("linked git worktree")
     if prefix:
@@ -212,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     except BrandingProblems as err:
         for line in err.lines:
             print(line, file=sys.stderr)
-        print("playbook: fix the branding problems above (guide.yaml branding, ui/supplemental/)", file=sys.stderr)
+        print("playbook: fix the branding problems above (guide.yaml branding, ui/supplemental/, theme/)", file=sys.stderr)
         return 1
     print(result)
     return 0
