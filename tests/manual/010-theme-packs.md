@@ -50,3 +50,29 @@ print-pdf: images failed to load: https://github.com/example/mini-host/blob/main
 ```
 
 `embed.py stage` rewrites the image to a page link on GitHub, which is no image. This was so before the feature (research R15) and is reproduced here with the mini host and one image in its README. Repairing it would change the output of guides without a theme, so it stays as it is. The theme preview of such a guide works, because the title page is written before the print stops.
+
+## After the code review
+
+Run on 2026-12-23 at commit `8a524c8`, after the review fixes the author approved.
+
+| Command | Result |
+|---|---|
+| `make validate` | passed |
+| all of `tests/toolkit` | 2051 passed, 5 skipped (in parallel, `test_run_pty_gives_a_terminal_of_the_width` on its own) |
+| `make test-adapters` | 14 scripts, 374 checks passed, 0 failed, 0 skipped; `test_themes.sh` has 137 of them |
+
+What the new checks show in real builds:
+
+| Subject | Result |
+|---|---|
+| No network request for theme content (SC-003) | For each format, with the tool caches filled and `UV_OFFLINE=1`: the site is byte-identical and the PDF page-identical when the system refuses every connection (`sandbox-exec`, `deny network*`), and a recording proxy sees no request for another host. A program that ignores the proxy settings is covered only by the first check, which shows that its request changes nothing, not that there is none |
+| Dark scheme of MkDocs | The computed header, page, and code colors, the text color, and the link color of a dark theme with one color are those of `default_dark` |
+| Title band without `band_text` | white on `#1f2a44`, black on `#f4e9d8` |
+| gfm guide without the hook | `apply` writes neither the theme nor the hook; with `--add-hook` it writes both, and the page shows the theme |
+| Preview of an update with a kept `theme.yaml` | shows the header color of the kept file; the guide's checksum is unchanged |
+
+On Linux the first SC-003 check uses `unshare -rn`; that path was not run. Where neither tool works, the test prints `SKIP`.
+
+A theme of colors only, without fonts or other files, stopped every MkDocs build (`guide-theme.css` was written before its directory existed). The checks above found it, and it is fixed.
+
+**Still not run:** the conversations of create and evolve, now with one approval for the theme, the preview, and the hook, and the workflows of the catalog repository.
