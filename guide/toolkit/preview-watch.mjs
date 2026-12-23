@@ -19,6 +19,7 @@
 // branding problem fails the build like any other error and keeps the last good site;
 // branding warnings (an overlay file that shadows a generated one) are printed after a
 // successful build too.
+// Both formats follow theme/ (the project theme), also when it appears while the preview runs.
 // MkDocs: `mkdocs build --strict` into the staging dir (mkdocs serve would stop or show a
 // broken page instead of keeping the last good site). The format is read from
 // tools/guide/adapter.yaml.
@@ -134,11 +135,13 @@ async function buildOnce() {
   return true;
 }
 
-// The branding inputs of an Antora guide: ui/ (with the overlay directory
+// The project theme (any format), and the branding inputs of an Antora guide: ui/ (with the overlay directory
 // ui/supplemental/), the branding/ directory, and the logo and favicon files named in
 // guide.yaml, inside the guide project. Any of them may be missing.
 function brandingInputs() {
-  const found = ['ui', 'branding'].map((p) => join(root, p));
+  const found = [join(root, 'theme')];
+  if (format !== 'antora') return found;
+  found.push(...['ui', 'branding'].map((p) => join(root, p)));
   if (yaml) {
     try {
       const guide = yaml.load(readFileSync(join(root, 'guide.yaml'), 'utf8')) || {};
@@ -214,11 +217,10 @@ async function main() {
   const watched = sources.concat(['baseline.yaml', 'guide.yaml'])
     .map((p) => join(root, p))
     .filter((p) => existsSync(p));
-  // Branding inputs (Antora): paths in the main watch, and root entries still missing.
+  // Theme and branding inputs: paths in the main watch, and root entries still missing.
   const brandWatched = new Set();
   const rootNames = new Set();
   const planBranding = () => {
-    if (format !== 'antora') return [];
     const plan = watchPlan(brandingInputs());
     plan.rootNames.forEach((name) => rootNames.add(name));
     const added = plan.paths.filter((p) => !brandWatched.has(p));
@@ -240,19 +242,17 @@ async function main() {
     }
     schedule(event, path);
   });
-  // Reports a missing branding input of the guide root (ui/, branding/, or the top
+  // Reports a missing input of the guide root (theme/, ui/, branding/, or the top
   // directory of a named logo or favicon file) once it appears; it then joins the watch.
-  const rootWatcher = format === 'antora' ? chokidar.watch(root, { ...options, depth: 0 }) : null;
-  if (rootWatcher) {
-    rootWatcher.on('all', (event, path) => {
-      if (dirname(path) !== root || !rootNames.has(basename(path))) return;
-      if ((event === 'add' || event === 'addDir') && !brandWatched.has(path)) {
-        brandWatched.add(path);
-        watcher.add(path);
-      }
-      schedule(event, path);
-    });
-  }
+  const rootWatcher = chokidar.watch(root, { ...options, depth: 0 });
+  rootWatcher.on('all', (event, path) => {
+    if (dirname(path) !== root || !rootNames.has(basename(path))) return;
+    if ((event === 'add' || event === 'addDir') && !brandWatched.has(path)) {
+      brandWatched.add(path);
+      watcher.add(path);
+    }
+    schedule(event, path);
+  });
   if (pending) trigger();
 
   bs = browserSync.create('guide-preview');
@@ -273,7 +273,7 @@ async function main() {
   const stop = () => {
     log('stopping');
     stopBuild();
-    Promise.allSettled([watcher.close(), rootWatcher && rootWatcher.close()])
+    Promise.allSettled([watcher.close(), rootWatcher.close()])
       .finally(() => { bs.exit(); process.exit(0); });
   };
   process.on('SIGINT', stop);

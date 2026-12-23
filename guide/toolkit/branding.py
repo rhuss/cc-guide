@@ -1212,6 +1212,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "render":
         problems, warnings = check_guide(args.root)
+        problems = problems + [f"{loc}: {msg}" for loc, msg in project_theme.check_guide(args.root)[0]]
         for line in problems + warnings:
             print(line, file=sys.stderr)
         if problems:

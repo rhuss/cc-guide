@@ -108,6 +108,13 @@ def test_render_refuses_an_invalid_theme(tmp_path):
         branding.render(root, "shareable")
 
 
+def test_render_cli_prints_theme_problems(tmp_path, capsys):
+    root = make(tmp_path)
+    (root / "theme" / "x.js").write_text("")
+    assert branding.main(["render", "--view", "shareable", "--root", str(root)]) == 1
+    assert capsys.readouterr().err == "theme/x.js: file type not allowed in a theme\n"
+
+
 def css_of(root: Path) -> dict[tuple[str, str], str]:
     """(selector, property) to value of the generated stylesheet, @media wrappers dropped."""
     out = {}
@@ -125,6 +132,7 @@ def test_stylesheet_values(tmp_path):
     assert css[".navbar-dropdown", "background-color"] == theme.mix("#1f2a44", "#f4f6fb", 0.08)
     assert css["body", "background"] == "#fdfcf8" and css["body", "color"] == "#1b1f27"
     assert css[".nav", "background"] == "#eef0f6"
+    assert css[".doc .listingblock .title", "color"] == theme.mix("#1b1f27", "#fdfcf8", 0.24)
     assert css[".doc a", "color"] == "#b4325a" and css[".doc a:hover", "color"] == "#872643"
     assert css[".doc a.unresolved", "color"] == "#e00"
     assert css[".toc .toc-menu a.is-active", "color"] == "#1b1f27"       # follows the text color
