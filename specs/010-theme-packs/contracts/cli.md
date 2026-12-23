@@ -1,0 +1,54 @@
+# Contract: scripts, commands, and configuration
+
+## `tools/guide/theme.py` (vendored; dependencies pyyaml and fonttools)
+
+| Call | Effect |
+|---|---|
+| `validate [--root DIR]` | theme problems (exit 1) and warnings |
+| `glyphs [--root DIR]` | the glyph problems only (used by scripts without fontTools) |
+| `apply-gfm OUT [--root DIR]` | validates, appends the CSS to `OUT/_assets/page.css`, copies the files, writes `build/theme/theme.json` |
+
+## `toolkit/themepack.py` (run from the plugin; network only in `list`, `stage`, `status`)
+
+| Call | Effect |
+|---|---|
+| `list --format F [--json]` | built-in packs, declared packs, other packs, each with its state; exit 0 also when the catalog is unreachable, with `catalog unreachable: <reason>` on stderr |
+| `stage --root GUIDE --pack NAME --out DIR [--no-native]` | writes the proposal to `DIR` (outside the guide), prints state and gaps; `--no-native` skips a native variant with another contract |
+| `fill --stage DIR OPTION=VALUE...` | sets gap options in the staged theme (`accent=#...`, `alternate.accent=#...`); refuses options that are no gaps |
+| `diff --stage DIR` | per file: added, changed, removed, and whether the author changed it since adoption, with a text diff |
+| `apply --stage DIR [--keep PATH]... [--take PATH]...` | writes `theme/` and the `theme` block; every author-changed file needs `--keep` or `--take PATH`, otherwise exit 1 names them; a merged theme that fails validation is refused |
+| `status --root GUIDE` | `none`, `hand-written`, `current`, `update <name> <old> <new>`, or `unknown <name> <reason>` (catalog unreachable, or the pack is no longer in it) |
+| `migrate --root GUIDE --out DIR` | stages `base` or `neutral` plus the accent, and the removal of `branding.theme` and `branding.color` |
+| `check DIR [--build]` | the pack check |
+| `index DIR --out DIR` | checks every pack in `DIR` and writes the catalog files |
+
+Exit status: 0 done, 1 problem (nothing written), 2 usage. `stage` exits 1 with the reason for a checksum mismatch, and 3 when a native variant has another contract (retry with `--no-native`).
+
+## `tools/guide/themepreview.py`
+
+`--root GUIDE --stage DIR --out DIR` builds a temporary copy and writes `start.png`, `content.png` (a content page, or the sample page when the guide has none), and `pdf-title.png`. It never writes into the guide.
+
+## Environment
+
+`CC_GUIDE_TITLE_IMAGE`: an absolute path `print-pdf.mjs` writes the title page to as PNG (set by the preview only).
+
+`CC_GUIDE_THEME_CATALOG`: an https URL or a directory that replaces the central catalog.
+
+## `guide.yaml`
+
+```yaml
+theme:                           # written by adoption; do not edit
+  pack: ember
+  version: 1.2.0
+  source: catalog                # catalog or builtin
+  variant: native                # native, mapped, or drafted
+  files:                         # as adopted, not as changed later
+    theme.yaml: <sha256>
+    fonts/x.woff2: <sha256>
+```
+
+## Commands
+
+- `/guide:create`: theme question after the format question, for every format. Embedded guides (format fixed to gfm) get the same question.
+- `/guide:evolve --theme [PACK]`: switch, update, migrate, or add the gfm hook; toolkit 0.10.0 or later (offers the refresh first); no drift run, no superpowers, and no subagents needed.
+- `/guide:evolve` (regular run): one line when the adopted pack has a newer version, and an offer to run the theme step.
