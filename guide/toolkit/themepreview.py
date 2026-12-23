@@ -128,7 +128,7 @@ def _write(top: Path, path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         path.unlink()
-    path.write_text(text)
+    path.write_text(text, errors="surrogateescape")
 
 
 def _copy_file(src: Path, dest: Path) -> None:
@@ -183,6 +183,8 @@ def _decided_files(root: Path, stage: Path, keep: set[str], take: set[str]) -> d
         raise PreviewError(str(err)) from err
     if merged.stage.root != root:
         raise PreviewError(f"{stage} was staged for {merged.stage.root}")
+    if "theme.yaml" not in merged.files:
+        raise PreviewError("with these decisions the guide has no theme/theme.yaml, and apply refuses them; take the pack's")
     return merged.files
 
 
@@ -207,8 +209,8 @@ def place_theme(guide: Path, stage: Path, files: dict[str, bytes] | None = None)
         data["branding"] = {k: v for k, v in data["branding"].items() if k not in ("theme", "color")}
     _write(guide, path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     script = guide / project_theme.HOOK_FILE
-    if data.get("format") == "gfm" and script.is_file() and not project_theme.HOOK_RE.search(script.read_text()):
-        lines = script.read_text().rstrip("\n").split("\n")     # evolve asks the author for the real one
+    if data.get("format") == "gfm" and script.is_file() and not project_theme.HOOK_RE.search(script.read_text(errors="surrogateescape")):
+        lines = script.read_text(errors="surrogateescape").rstrip("\n").split("\n")     # evolve asks the author for the real one
         lines.insert(len(lines) - 1, 'uv run --quiet tools/guide/theme.py apply-gfm "$out"')
         mode = script.stat().st_mode
         _write(guide, script, "\n".join(lines) + "\n")

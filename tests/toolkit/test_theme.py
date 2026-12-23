@@ -471,6 +471,16 @@ def test_named_files(rel, text, names):
     assert theme.named_files(rel, text.encode()) == names
 
 
+def test_references_of_an_svg_are_read_as_the_check_reads_them():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><image href=" dot.png "/></svg>'
+    assert theme.named_files("img/a.svg", svg.encode()) == {"img/dot.png"}
+    assert theme.named_files("a.svg", b'<?xml version="1.0" encoding="foo"?><svg/>') == set()
+
+
+def test_a_name_longer_than_any_path_is_no_file():
+    assert theme.named_files("theme.yaml", f"stylesheets: [{'x' * 5000}.css, a.css]".encode()) == {"a.css"}
+
+
 def test_named_files_of_a_theme(base):
     assert theme.named_files("theme.yaml", (base / "theme.yaml").read_bytes()) == {
         "extra.css", "fonts/Karla-OFL.txt", "fonts/Karla-VF.woff2", "fonts/SpaceGrotesk-OFL.txt",

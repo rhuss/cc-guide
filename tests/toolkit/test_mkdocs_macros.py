@@ -6,6 +6,7 @@ import yaml
 
 import guidecfg
 import mkdocs_macros
+import theme as project_theme
 
 
 class FakeEnv:
@@ -152,6 +153,12 @@ def test_links_keep_materials_color_without_an_accent(render_fixture_guide, sche
     env = themed_env(render_fixture_guide, scheme=scheme, colors={"header_background": "#ffffff"}, alternate={})
     (rule,) = [line for line in stylesheet(env).splitlines() if line.startswith(f'[data-md-color-scheme="{name}"] {{')]
     assert f"--md-typeset-a-color: {link};" in rule and "accent-fg-color" not in rule
+
+
+def test_the_contrast_check_uses_the_link_colors_of_the_pages():
+    accent = project_theme.load_adapter_theme(
+        Path(__file__).resolve().parents[2] / "guide/adapters/mkdocs/adapter.yaml").colors["accent"]
+    assert {"light": accent.default, "dark": accent.default_dark} == mkdocs_macros.LINKS
 
 
 def test_theme_without_fonts_keeps_the_font_setting(render_fixture_guide):

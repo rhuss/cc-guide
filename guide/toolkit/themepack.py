@@ -853,7 +853,11 @@ def _theme_files(base: Path) -> dict[str, bytes]:
     nothing is ever read or written through a link."""
     if base.is_symlink() or (base.is_dir() and project_theme._walk(base)[1]):
         raise PackError(f"{base}: {project_theme.LINKS_MSG}")
-    return {rel: (base / rel).read_bytes() for rel in project_theme._walk(base)[0]} if base.is_dir() else {}
+    files = project_theme._walk(base)[0] if base.is_dir() else []
+    for rel in files:
+        if not (base / rel).is_file():          # a pipe would block the read
+            raise PackError(f"{base}/{project_theme.printable(rel)}: not a regular file")
+    return {rel: (base / rel).read_bytes() for rel in files}
 
 
 def _block_span(lines: list[str], key: str) -> tuple[int, int] | None:
@@ -906,7 +910,8 @@ def _merged_problems(root: Path, files: dict[str, bytes], guide_text: str, scrip
         (copy / "tools" / "guide").mkdir(parents=True)
         shutil.copyfile(Path(root) / "tools" / "guide" / "adapter.yaml", copy / "tools" / "guide" / "adapter.yaml")
         (copy / project_theme.HOOK_FILE).parent.mkdir()
-        (copy / project_theme.HOOK_FILE).write_text("theme.py apply-gfm\n" if script is None else script)
+        (copy / project_theme.HOOK_FILE).write_bytes(
+            ("theme.py apply-gfm\n" if script is None else script).encode("utf-8", "surrogateescape"))
         _write_files(files, copy / project_theme.THEME_DIR)
         return project_theme.check_guide(copy)[0]
 
@@ -985,6 +990,7 @@ def _author_changed(rel: str, current: dict[str, bytes], origin: dict | None) ->
 
 MAX_SHOWN, MAX_DEPTH = 1000, 8          # settings of a theme.yaml that are compared one by one
 MAX_TEXT = 200_000                      # characters of their names and values together
+MAX_LINES = 2000                        # of a text file; a comparison takes time by their square and more
 
 
 def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
@@ -1064,10 +1070,14 @@ def _change_text(rel: str, old: bytes | None, new: bytes | None) -> str:
             lines.append("the file cannot be read or is too large to compare every setting")
         return "\n".join(lines) or "layout and comments only"
     text = [(data or b"").decode("utf-8", errors="replace").splitlines() for data in (old, new)]
+    if any(len(lines) > MAX_LINES for lines in text) or max(len(old or b""), len(new or b"")) > MAX_TEXT:
+        sizes = (f"{len(lines)} lines ({len(data or b'')} bytes)" for lines, data in zip(text, (old, new)))
+        return "too long to show line by line: " + ", then ".join(sizes)
     return "\n".join(difflib.unified_diff(*text, f"current {rel}", f"proposed {rel}", lineterm="", n=2))
 
 
-def _staged_changes(staged: Stage, merged: dict[str, bytes] | None = None) -> list[Change]:
+def _staged_changes(staged: Stage, merged: dict[str, bytes] | None = None, text: bool = True) -> list[Change]:
+    """The changes of a stage, or of the merged files. text: with the comparison to show."""
     current = _theme_files(staged.root / "theme")
     proposed = _theme_files(staged.theme_dir) if merged is None else merged
     origin = _origin(staged.root)
@@ -1077,7 +1087,7 @@ def _staged_changes(staged: Stage, merged: dict[str, bytes] | None = None) -> li
         if old == new:
             continue
         kind = "added" if old is None else "removed" if new is None else "changed"
-        out.append(Change(rel, kind, _author_changed(rel, current, origin), _change_text(rel, old, new)))
+        out.append(Change(rel, kind, _author_changed(rel, current, origin), _change_text(rel, old, new) if text else ""))
     return out
 
 
@@ -1197,14 +1207,14 @@ def merge(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozen
         raise PackError("the guide's theme changed since the stage was made; stage the pack again")
     if {rel: _sha(data) for rel, data in _theme_files(staged.theme_dir).items()} != staged.staged:
         raise PackError("the staged files were changed by hand; stage the pack again and use fill")
-    asked = {change.path for change in _staged_changes(staged) if change.author_changed}
+    asked = {change.path for change in _staged_changes(staged, text=False) if change.author_changed}
     if both := sorted(keep & take):
-        raise PackError(f"{both[0]}: --keep and --take exclude each other")
+        raise PackError(f"{project_theme.printable(both[0])}: --keep and --take exclude each other")
     if unknown := sorted((keep | take) - asked):
-        raise PackError("\n".join(f"{rel}: not a file you changed; no choice needed" for rel in unknown))
+        raise PackError("\n".join(f"{project_theme.printable(rel)}: not a file you changed; no choice needed" for rel in unknown))
     if undecided := sorted(asked - keep - take):
         raise PackError("\n".join(f"{rel}: changed since it was adopted; choose --keep {rel} or --take {rel}"
-                                  for rel in undecided))
+                                  for rel in map(project_theme.printable, undecided)))
     current, merged = _theme_files(root / "theme"), _theme_files(staged.theme_dir)
     for rel in keep:
         merged.pop(rel, None)
@@ -1215,12 +1225,17 @@ def merge(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozen
     while todo:
         needed = project_theme.named_files(rel := todo.pop(), current[rel])
         if PurePosixPath(rel).suffix.lower() in project_theme.FONT_FORMATS:
-            needed = _licenses_next_to(rel, merged) or _licenses_next_to(rel, current)
+            needed = _licenses_next_to(rel, current)
         for name in sorted(needed):
             if name in current and name not in merged and name not in take:
                 merged[name] = current[name]
                 carried.append(name)
                 todo.append(name)
+    seen: dict[str, str] = {}
+    for rel in sorted(merged):                  # one file on many systems, two on others
+        if (other := seen.setdefault(rel.casefold(), rel)) != rel:
+            raise PackError(f"{project_theme.printable(other)} and {project_theme.printable(rel)}: file names that differ "
+                            "only in case; take the pack's theme.yaml, or rename yours first")
     return Merged(staged, merged, sorted(carried))
 
 
@@ -1258,7 +1273,7 @@ def _replace(root: Path, files: dict[str, bytes], guide_text: str, script_text: 
     guide_tmp = root / f".guide.yaml.new-{os.getpid()}"
     script = root / project_theme.HOOK_FILE
     script_tmp, old_script = (script.with_name(f".render.sh.{name}-{os.getpid()}") for name in ("new", "old"))
-    moved = placed = False
+    moved = placed = saved = False
     try:
         shutil.rmtree(fresh, ignore_errors=True)
         _write_files(files, fresh)
@@ -1268,6 +1283,7 @@ def _replace(root: Path, files: dict[str, bytes], guide_text: str, script_text: 
             script_tmp.write_bytes(script_text.encode("utf-8", "surrogateescape"))
             shutil.copymode(script, script_tmp)
             shutil.copy2(script, old_script)
+            saved = True                        # only now: a backup that failed must never go back
             os.replace(script_tmp, script)
         if target.exists():
             target.rename(old)
@@ -1276,12 +1292,14 @@ def _replace(root: Path, files: dict[str, bytes], guide_text: str, script_text: 
         placed = True
         os.replace(guide_tmp, guide)
     except BaseException:
-        if placed:
-            shutil.rmtree(target, ignore_errors=True)
-        if moved:
-            old.rename(target)
-        if old_script.is_file():
-            old_script.rename(script)
+        try:
+            if saved:
+                old_script.rename(script)
+        finally:
+            if placed:
+                shutil.rmtree(target, ignore_errors=True)
+            if moved:
+                old.rename(target)
         raise
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
@@ -1506,11 +1524,12 @@ def _run(args: argparse.Namespace) -> int:
         _print_stage(fill(args.stage, _pairs(args.values)))
     elif args.cmd == "diff":
         keep, take = set(args.keep), set(args.take)
-        changes = diff(args.stage, keep, take)
-        for rel in merge(args.stage, keep, take).carried if keep or take else []:
-            print(f"kept {rel} (a file you keep refers to it)")
+        merged = merge(args.stage, keep, take) if keep or take else None
+        changes = _staged_changes(merged.stage, merged.files) if merged else diff(args.stage)
+        for rel in merged.carried if merged else []:
+            print(f"kept {project_theme.printable(rel)} (a file you keep refers to it)")
         for change in changes:
-            print(f"{change.kind} {change.path}" + (" (you changed it since it was adopted)" if change.author_changed
+            print(f"{change.kind} {project_theme.printable(change.path)}" + (" (you changed it since it was adopted)" if change.author_changed
                                                     else ""))
             print("".join(f"    {project_theme.printable(line)}\n" for line in change.text.splitlines()), end="")
         if not changes:

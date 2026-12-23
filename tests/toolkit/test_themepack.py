@@ -1210,6 +1210,106 @@ def test_a_failed_apply_takes_the_hook_back(guide, tmp_path, monkeypatch):
     assert snapshot(root) == before
 
 
+def test_a_backup_that_fails_leaves_the_script_alone(guide, tmp_path, monkeypatch):
+    root = guide("gfm")
+    script = old_script(root)
+    script.chmod(0o755)
+    staged = put(root, "neutral", tmp_path)
+    before = snapshot(root)
+
+    def fail(src, dest, **kwargs):
+        Path(dest).write_bytes(Path(src).read_bytes()[:20])
+        raise OSError("disk full")
+    monkeypatch.setattr(themepack.shutil, "copy2", fail)
+    with pytest.raises(OSError, match="disk full"):
+        themepack.apply(staged.dir, add_hook=True)
+    assert snapshot(root) == before and script.stat().st_mode & 0o777 == 0o755
+
+
+def test_a_script_with_other_bytes_than_utf8(guide, tmp_path):
+    root = guide("gfm")
+    script = old_script(root)
+    script.write_bytes(b"# caf\xe9\n" + script.read_bytes())
+    staged = put(root, "neutral", tmp_path)
+    assert themepack.main(["apply", "--stage", str(staged.dir), "--add-hook"]) == 0
+    assert script.read_bytes().startswith(b"# caf\xe9\n") and guidecfg.validate(root)[0] == []
+
+
+def test_the_text_of_changes_is_made_only_to_show_it(guide, tmp_path, monkeypatch):
+    root = guide()
+    (root / "theme").mkdir()
+    (root / "theme" / "own.css").write_text("a{}\n" * 10)
+    staged = put(root, "neutral", tmp_path)
+    monkeypatch.setattr(themepack, "_change_text", lambda *args: pytest.fail("not needed"))
+    themepack.merge(staged.dir, take={"own.css"})
+    themepack.apply(staged.dir, take={"own.css"})
+
+
+def test_a_long_text_is_not_compared_line_by_line(monkeypatch):
+    monkeypatch.setattr(themepack.difflib, "unified_diff", lambda *args, **kw: pytest.fail("this can take hours"))
+    old, new = b"a{}\n" * 3000, b"b{}\n" * 10
+    assert themepack._change_text("x.css", old, new) == \
+        "too long to show line by line: 3000 lines (12000 bytes), then 10 lines (40 bytes)"
+    assert themepack._change_text("x.css", b"x" * 300_000, new).startswith("too long to show line by line: 1 lines")
+
+
+def test_names_that_differ_only_in_case_are_refused(guide, tmp_path, packs):
+    def sheet(name):
+        def change(pack):
+            path = pack / "variants" / "antora"
+            (path / name).write_text("hr { border: 0; }\n")
+            edit(path / "theme.yaml", lambda d: d.update(stylesheets=[name]))
+        return change
+    root = guide()
+    first = next_catalog(Path(shutil.copytree(packs, tmp_path / "first")), tmp_path, version="1.2.1", change=sheet("Extra.css"))
+    adopt(root, "both", tmp_path, first)
+    edit(root / "theme" / "theme.yaml", lambda d: d["colors"].update(header_background="#003344"))
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=sheet("extra.css")))
+    before = snapshot(root)
+    assert refused(lambda: themepack.apply(staged.dir, keep={"theme.yaml"})) == \
+        "Extra.css and extra.css: file names that differ only in case; take the pack's theme.yaml, or rename yours first"
+    assert snapshot(root) == before
+
+
+def test_a_kept_font_keeps_its_own_license(guide, tmp_path, packs):
+    def font(name):
+        def change(pack):
+            folder = pack / "variants" / "antora" / "own"
+            folder.mkdir()
+            shutil.copy(PACKS / "both/fonts/Karla-VF.woff2", folder / f"{name}.woff2")
+            (folder / f"{name}-LICENSE.txt").write_text(f"the license of {name}")
+            (folder.parent / "x.css").write_text(f'@font-face {{ font-family: F; src: url("own/{name}.woff2"); }}\n')
+        return change
+    root = guide()
+    first = next_catalog(Path(shutil.copytree(packs, tmp_path / "first")), tmp_path, version="1.2.1", change=font("Old"))
+    adopt(root, "both", tmp_path, first)
+    sheet = root / "theme" / "x.css"
+    sheet.write_text(sheet.read_text() + "/* mine */\n")
+    adopt(root, "both", tmp_path, next_catalog(packs, tmp_path, change=font("New")), keep={"x.css"})
+    assert sorted(p.name for p in (root / "theme" / "own").iterdir()) == [
+        "New-LICENSE.txt", "New.woff2", "Old-LICENSE.txt", "Old.woff2"]
+
+
+def test_a_theme_with_a_pipe_is_refused(guide, tmp_path):
+    root = guide()
+    (root / "theme").mkdir()
+    os.mkfifo(root / "theme" / "p.css")
+    opened = threading.Thread(target=lambda: (root / "theme" / "p.css").write_bytes(b""), daemon=True)
+    opened.start()                                                  # so that a reader never hangs this test
+    assert "p.css: not a regular file" in refused(lambda: put(root, "neutral", tmp_path))
+
+
+def test_file_names_are_printed_without_control_characters(guide, tmp_path, capsys):
+    root = guide()
+    (root / "theme").mkdir()
+    (root / "theme" / "\x1b[31m.css").write_text("")
+    staged = put(root, "neutral", tmp_path)
+    themepack.main(["diff", "--stage", str(staged.dir)])
+    themepack.main(["apply", "--stage", str(staged.dir)])
+    shown = capsys.readouterr()
+    assert "\x1b" not in shown.out + shown.err and "\\x1b[31m.css" in shown.out and "\\x1b[31m.css" in shown.err
+
+
 def test_a_file_the_author_deleted(guide, tmp_path, catalog):
     root = guide("mkdocs")
     adopt(root, "both", tmp_path, catalog)

@@ -765,10 +765,11 @@ def svg_problems(path: Path, base: Path) -> list[str]:
     return out
 
 
-def _svg_values(data: bytes) -> list[str]:
-    """The `href` values, attribute values, and style text of an SVG file, as CSS or as plain
-    references; [] for a file that svg_problems would refuse to read."""
+def _svg_values(data: bytes) -> tuple[list[str], list[str]]:
+    """The `href` values of an SVG file, and its other attribute values and style text as CSS;
+    none for a file that svg_problems would refuse to read."""
     found: list[str] = []
+    hrefs: list[str] = []
     styles: list[str] = []
     inside = False                                      # a <style> element
     parser = expat.ParserCreate()
@@ -780,7 +781,7 @@ def _svg_values(data: bytes) -> list[str]:
         nonlocal inside
         inside = name.rpartition(":")[2].lower() == "style"
         for key, value in attributes.items():
-            found.append(f'@import "{value}"' if key.rpartition(":")[2].lower() == "href" else value)
+            (hrefs if key.rpartition(":")[2].lower() == "href" else found).append(value.strip())
 
     parser.StartDoctypeDeclHandler = doctype            # before any entity can expand
     def end(_: str) -> None:
@@ -795,9 +796,9 @@ def _svg_values(data: bytes) -> list[str]:
     parser.CharacterDataHandler = characters
     try:
         parser.Parse(data, True)
-    except (ValueError, expat.ExpatError):
-        return []
-    return [*found, "".join(styles)]
+    except (ValueError, LookupError, expat.ExpatError):
+        return [], []
+    return hrefs, [*found, "".join(styles)]
 
 
 def named_files(rel: str, data: bytes) -> set[str]:
@@ -819,14 +820,16 @@ def named_files(rel: str, data: bytes) -> set[str]:
                 faces = font.get("files") if isinstance(font.get("files"), list) else []
                 names += [("", font.get("license")), *(("", f.get("file")) for f in faces if isinstance(f, dict))]
     elif suffix in (*SHEETS, ".svg"):
-        for text in _svg_values(data) if suffix == ".svg" else [data.decode("utf-8", errors="replace")]:
+        hrefs, texts = _svg_values(data) if suffix == ".svg" else ([], [data.decode("utf-8", errors="replace")])
+        names += [(posixpath.dirname(rel), href) for href in hrefs]
+        for text in texts:
             try:
                 names += [(posixpath.dirname(rel), target) for _, target in _Css(text, strict=False).scan()]
             except ValueError:
                 continue
     out = set()
     for folder, name in names:
-        path = re.split(r"[?#]", name, maxsplit=1)[0] if isinstance(name, str) else ""
+        path = re.split(r"[?#]", name, maxsplit=1)[0] if isinstance(name, str) and len(name) <= 1024 else ""
         if path and PATH_RE.fullmatch(path) and not path.startswith("/"):
             path = posixpath.normpath(posixpath.join(folder, path))
             if path.split("/")[0] != "..":

@@ -21,7 +21,7 @@ A theme is *empty* when `colors`, `alternate`, `fonts`, `stylesheets`, and `pdf`
 
 ## AdapterTheme (from `adapter.yaml`)
 
-`contract`, `alternate`, and `colors`: option to `{type, from, shade, contrast, default}`. An adapter without a `theme` block supports no project theme: `theme/theme.yaml: not supported by the <format> adapter`.
+`contract`, `alternate`, and `colors`: option to `{type, from, shade, contrast, default, default_dark}`; `default_dark` is optional. An adapter without a `theme` block supports no project theme: `theme/theme.yaml: not supported by the <format> adapter`.
 
 ## Intent, Manifest, IndexEntry (`themepack.py`)
 

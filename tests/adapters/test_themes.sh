@@ -243,17 +243,19 @@ offline_builds() {
   : >"$log_file"
   record_requests "$log_file"
   local proxy; proxy=$(cat "$tmp/proxy.url")
-  curl -s -m 5 -o /dev/null -x "$proxy" https://example.com
-  curl -s -m 5 -o /dev/null -x "$proxy" http://example.com/x
+  curl -s -m 5 -o /dev/null --noproxy '' -x "$proxy" https://example.com
+  curl -s -m 5 -o /dev/null --noproxy '' -x "$proxy" http://example.com/x
   if [[ $(cat "$log_file") != "CONNECT example.com:443 HTTP/1.1"$'\n'"GET http://example.com/x HTTP/1.1" ]]; then
     failed "$fmt: the recording proxy does not work ($(cat "$log_file"))"
   else
     : >"$log_file"
     if make -C "$dir" clean >"$log" 2>&1 \
-       && env HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy" http_proxy="$proxy" https_proxy="$proxy" \
+       && env -u NO_PROXY -u no_proxy HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy" http_proxy="$proxy" https_proxy="$proxy" \
             all_proxy="$proxy" NODE_USE_ENV_PROXY=1 UV_OFFLINE=1 make -C "$dir" site print-pdf >"$log" 2>&1 \
        && [[ ! -s $log_file ]]; then
-      pass "$fmt: a proxy sees no request during the build of the site and the PDF (SC-003)"
+      # Chromium, which prints the PDF, ignores these variables. For it, the comparison above
+      # with every connection refused and the printer's own block of remote requests count.
+      pass "$fmt: a proxy sees no request of the build tools for the site and the PDF (SC-003)"
     else
       failed "$fmt: requests during the build: $(sort -u "$log_file" | head -5)"; tail -5 "$log"
     fi

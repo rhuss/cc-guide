@@ -401,6 +401,23 @@ def test_a_second_signal_does_not_stop_the_cleanup(tmp_path):
     assert proc.returncode == 128 + signal.SIGHUP and list(tmp_path.iterdir()) == []
 
 
+def test_a_theme_file_the_author_deleted_and_keeps_that_way(tmp_path):
+    root = new_guide(tmp_path, "gfm")
+    themepack.apply(themepack.stage(root, "neutral", tmp_path / "first").dir)
+    (root / "theme" / "theme.yaml").unlink()
+    staged = themepack.stage(root, "neutral", tmp_path / "second")
+    with pytest.raises(themepreview.PreviewError, match="theme.yaml"):
+        themepreview.preview(root, staged.dir, tmp_path / "out", run=Build(), keep={"theme.yaml"})
+
+
+def test_a_render_script_with_other_bytes_than_utf8(tmp_path, stage):
+    root, build = new_guide(tmp_path, "gfm"), Build()
+    script = root / "pandoc" / "render.sh"
+    script.write_bytes(b"# caf\xe9\n" + script.read_bytes().replace(b"theme.py", b"other.py"))
+    themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
+    assert "theme.py apply-gfm" in build.files["guide/pandoc/render.sh"]
+
+
 def test_cli_errors(tmp_path, capsys):
     root = new_guide(tmp_path, "gfm")
     assert themepreview.main(["--root", str(root), "--stage", str(tmp_path), "--out", str(tmp_path / "out")]) == 1
