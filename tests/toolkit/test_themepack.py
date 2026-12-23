@@ -1153,15 +1153,37 @@ def test_a_changed_font_weight_is_shown(guide, tmp_path, catalog, packs):
     assert "fonts/Karla-VF.woff2 [200, 800] normal -> fonts/Karla-VF.woff2 [300, 700] normal" in change.text
 
 
-def test_the_diff_never_expands_yaml_aliases(guide, tmp_path):
+LISTS = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+    f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 30))
+MAPS = "a0: &a0 {k: x}\n" + "".join(
+    f"a{i}: &a{i} {{{', '.join(f'k{n}: *a{i - 1}' for n in range(9))}}}\n" for i in range(1, 30))
+
+
+@pytest.mark.parametrize("text", [
+    LISTS + "fonts: {body: {files: [{file: x.woff2, weight: *a29}]}}", LISTS + "colors: {rule: {color: *a29, width: 1}}",
+    LISTS + "stylesheets: *a29", MAPS, "a: &a {b: *a}", "a: &a [*a]", "? 0x" + "f" * 6000 + "\n: 1",
+    "colors: {rule: {color: '#111111', width: 0x" + "f" * 6000 + "}}"])
+def test_the_diff_of_a_hostile_theme_stays_small(guide, tmp_path, text):
     root = guide()
     (root / "theme").mkdir()
-    levels = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
-    levels += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]" for i in range(1, 30)]
-    (root / "theme" / "theme.yaml").write_text(
-        "\n".join(levels) + "\nfonts: {body: {files: [{file: x.woff2, weight: *a29}]}}\n")
+    (root / "theme" / "theme.yaml").write_text(text + "\n")
     changes = themepack.diff(put(root, "neutral", tmp_path).dir)
-    assert all(len(change.text) < 20_000 for change in changes)
+    assert sum(len(change.text) for change in changes) < 200_000
+
+
+@pytest.mark.parametrize("old,new,shown", [
+    ("stylesheets: [a.css, b.css, c.css, d.css, e.css]", "stylesheets: [a.css, b.css, c.css, d.css, other.css]", "other.css"),
+    (f"stylesheets: [{'x' * 200}a.css]", f"stylesheets: [{'x' * 200}b.css]", "stylesheets: "),
+    ("pdf: {accent: '#111111'}", "pdf: {accent: '#111112'}", "pdf.accent: #111111 -> #111112"),
+    ("scheme: light # a", "scheme:   light", "layout and comments only")])
+def test_every_changed_value_is_named(old, new, shown):
+    text = themepack._change_text("theme.yaml", old.encode(), new.encode())
+    assert shown in text and ("only" in text) is ("only" in shown)
+
+
+def test_a_theme_too_large_to_compare_says_so():
+    bomb = (MAPS + "end: 1\n").encode()
+    assert "too large to compare" in themepack._change_text("theme.yaml", bomb, bomb + b"# more\n")
 
 
 def test_the_diff_shows_no_control_characters(guide, tmp_path, capsys):
@@ -1289,7 +1311,7 @@ def test_a_file_name_never_starts_a_new_line(packs):
     assert not any("\n" in line for line in check(packs / "both"))
 
 
-@pytest.mark.parametrize("text", ["[" * 5000, "description: !!timestamp abc"])
+@pytest.mark.parametrize("text", ["[" * 5000, "description: !!timestamp abc", "description: 1" + ":1" * 200 + ".0"])
 def test_a_file_yaml_cannot_build_is_a_problem(packs, text):
     (packs / "both" / "intent.yaml").write_text(text)
     ((loc, message),) = themepack.check_pack(packs / "both")[0]

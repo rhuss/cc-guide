@@ -23,6 +23,7 @@ Exit status: 0 the images are written; 1 the build or a screenshot failed; 2 usa
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -31,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import yaml
 
@@ -46,6 +47,9 @@ SAMPLE_TITLE = "Theme sample"
 SKIP = ("build", "dist", ".git", ".guide", ".claude", "node_modules")
 SKIP_ANYWHERE = ("node_modules", ".venv")       # large, and no part of a guide
 COMMAND_SECONDS = 1200          # npm install, a build, or a print that takes longer hangs
+# What git sets for its hooks: with these, git -C would still work on the caller's repository.
+GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
 DRAIN_SECONDS = 5               # for the last output of a command that was stopped
 START_PAGES = ("index", "README", "SUMMARY")
 REFRESH_RE = re.compile(r'<meta\b[^>]*http-equiv="refresh"[^>]*\burl=([^"\s>]+)', re.I)
@@ -61,7 +65,17 @@ class PreviewError(Exception):
 
 def _environment() -> dict[str, str]:
     """The environment for commands that work on the copy."""
-    return {k: v for k, v in guidecfg.git_environment().items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
+    return {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS", *GIT_VARIABLES)}
+
+
+@contextlib.contextmanager
+def _without_git_variables() -> Iterator[None]:
+    """The same for the git calls of guidecfg.py, which look for the host repository."""
+    saved = {name: os.environ.pop(name) for name in GIT_VARIABLES if name in os.environ}
+    try:
+        yield
+    finally:
+        os.environ.update(saved)
 
 
 def _run(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -289,7 +303,7 @@ def preview(root: Path, stage: Path, out: Path, run: Runner = _run) -> list[Path
     if out == root or root in out.parents:
         raise PreviewError(f"{out}: the images must go outside the guide project")
     images = [out / name for name in ("start.png", "content.png", "pdf-title.png")]
-    with tempfile.TemporaryDirectory(prefix="guide-preview-") as tmp:
+    with _without_git_variables(), tempfile.TemporaryDirectory(prefix="guide-preview-") as tmp:
         top, guide = copy_guide(root, Path(tmp).resolve())
         _git(top, "init", "--quiet", "-b", "main")      # an embedded guide must be in a repository
         place_theme(guide, stage)

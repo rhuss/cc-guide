@@ -927,27 +927,62 @@ def _author_changed(rel: str, current: dict[str, bytes], origin: dict | None) ->
     return rel in recorded
 
 
-def _values(data: bytes | None) -> dict[str, str]:
-    """The settings of a theme.yaml as key path to value, for a readable comparison."""
+MAX_SHOWN, MAX_DEPTH = 1000, 8          # settings of a theme.yaml that are compared one by one
+
+
+def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
+    """The settings of a theme.yaml as key path to value, for a readable comparison, and
+    whether that is all of them. The guide's current file may be anything: aliases in it can
+    stand for more than fits into memory, or for themselves."""
     try:
         parsed = project_theme.load_yaml(data.decode("utf-8")) if data else {}
     except (ValueError, yaml.YAMLError):
-        return {}
+        return {}, False
     out: dict[str, str] = {}
+    left, complete = MAX_SHOWN, True
 
-    def walk(value: Any, key: str) -> None:
-        if isinstance(value, dict) and set(value) != {"color", "width"}:
-            for name, item in value.items():
-                walk(item, f"{key}.{name}" if key else str(name))
+    def scalar(value: Any) -> bool:
+        return not isinstance(value, (dict, list, tuple, set))
+
+    def text(value: Any) -> str:
+        nonlocal complete
+        try:
+            return str(value)
+        except ValueError:                      # an integer of thousands of digits
+            complete = False
+            return "a number"
+
+    def face(value: Any) -> bool:
+        """True for an entry of a font's `files` in the usual form."""
+        weight = value.get("weight") if isinstance(value, dict) else {}
+        return (scalar(weight) or isinstance(weight, list) and len(weight) == 2 and all(map(scalar, weight))) \
+            and scalar(value.get("file")) and scalar(value.get("style"))
+
+    def walk(value: Any, key: str, depth: int) -> None:
+        nonlocal left, complete
+        left -= 1
+        if left < 0 or depth > MAX_DEPTH:
+            complete = False
+        elif scalar(value):
+            out[key] = text(value)
+        elif isinstance(value, dict) and set(value) == {"color", "width"} and all(map(scalar, value.values())):
+            out[key] = f"{text(value['color'])}, {text(value['width'])} px"
         elif isinstance(value, dict):
-            out[key] = f"{value['color']}, {value['width']} px"
-        elif key.endswith(".files") and isinstance(value, list):
-            out[key] = ", ".join(" ".join(map(project_theme._got, (f.get("file"), f.get("weight"), f.get("style", "normal"))))
-                                 if isinstance(f, dict) else project_theme._got(f) for f in value)
+            for name, item in value.items():
+                walk(item, f"{key}.{text(name)}" if key else text(name), depth + 1)
+                if left < 0:
+                    break
+        elif len(value) <= 20 and all(map(scalar, value)):
+            out[key] = f"[{', '.join(map(text, value))}]"
+        elif key.endswith(".files") and len(value) <= 20 and all(map(face, value)):
+            out[key] = ", ".join(f"{text(f.get('file'))} {text(f.get('weight'))} {text(f.get('style', 'normal'))}" for f in value)
         else:
-            out[key] = project_theme._got(value)
-    walk(parsed, "")
-    return out
+            for i, item in enumerate(value):
+                walk(item, f"{key}[{i}]", depth + 1)
+                if left < 0:
+                    break
+    walk(parsed, "", 0)
+    return out, complete
 
 
 def _change_text(rel: str, old: bytes | None, new: bytes | None) -> str:
@@ -956,9 +991,14 @@ def _change_text(rel: str, old: bytes | None, new: bytes | None) -> str:
         return f"{len(old or b'')} bytes, then {len(new or b'')} bytes"
     lines = []
     if rel == "theme.yaml":
-        before, after = _values(old), _values(new)
-        lines += [f"{key}: {before.get(key, 'not set')} -> {after.get(key, 'not set')}"
-                  for key in [*after, *(k for k in before if k not in after)] if before.get(key) != after.get(key)]
+        (before, all_old), (after, all_new) = _values(old), _values(new)
+        for key in [*after, *(k for k in before if k not in after)]:
+            if before.get(key) != after.get(key):
+                pair = [project_theme._got(values.get(key, "not set")) for values in (before, after)]
+                lines.append(f"{project_theme._got(key)}: " + (" -> ".join(pair) if pair[0] != pair[1] else
+                                                               f"{pair[0]} changed after what is shown here"))
+        if None not in (old, new) and not (all_old and all_new):
+            lines.append("the file cannot be read or is too large to compare every setting")
         return "\n".join(lines) or "layout and comments only"
     text = [(data or b"").decode("utf-8", errors="replace").splitlines() for data in (old, new)]
     return "\n".join(difflib.unified_diff(*text, f"current {rel}", f"proposed {rel}", lineterm="", n=2))

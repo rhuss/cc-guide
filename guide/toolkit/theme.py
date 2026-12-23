@@ -202,7 +202,7 @@ def load_yaml(text: str) -> Any:
         return yaml.safe_load(text)
     except yaml.YAMLError:
         raise
-    except (ValueError, RecursionError, AttributeError, LookupError, TypeError) as err:
+    except (ValueError, ArithmeticError, RecursionError, AttributeError, LookupError, TypeError) as err:
         raise yaml.YAMLError(f"a value cannot be read: {type(err).__name__}") from err
 
 
@@ -1284,11 +1284,17 @@ def apply_gfm(root: Path, out: Path) -> None:
 
 def exit_on_signals() -> None:
     """End in the normal way when a script that has temporary directories or builds of its own
-    is terminated or its terminal closes, so that they are cleaned up."""
-    for name in ("SIGTERM", "SIGHUP"):
-        number = getattr(signal, name, None)
-        if number is not None and signal.getsignal(number) != signal.SIG_IGN:       # nohup
-            signal.signal(number, lambda received, _: sys.exit(128 + received))
+    is terminated or its terminal closes, so that they are cleaned up. uv passes a signal on
+    that the terminal has sent as well: the second one must not stop the cleanup."""
+    numbers = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+
+    def stop(received: int, _: Any) -> None:
+        for number in numbers:
+            signal.signal(number, signal.SIG_IGN)
+        sys.exit(128 + received)
+    for number in numbers:
+        if signal.getsignal(number) != signal.SIG_IGN:      # as nohup sets it
+            signal.signal(number, stop)
 
 
 def _print(problems: Pairs, warnings: Pairs, stream: Any = None) -> None:

@@ -246,7 +246,7 @@ def test_git_variables_of_the_host_repository(embedded, tmp_path, stage, monkeyp
     monkeypatch.setenv("GIT_DIR", str(host / ".git"))       # as in one of its hooks
     build = Build()
     themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
-    assert build.shots
+    assert build.shots and os.environ["GIT_DIR"] == str(host / ".git")
 
 
 def test_a_linked_file_of_the_guide_is_not_written_through(tmp_path, stage):
@@ -329,6 +329,20 @@ def test_a_terminated_preview_leaves_no_copy_and_no_build(tmp_path, stage, numbe
     proc.send_signal(number)
     assert proc.wait(20) == 128 + number
     assert list(tmp.glob("guide-preview-*")) == [] and gone(int((tmp_path / "pid").read_text()))
+
+
+def test_a_second_signal_does_not_stop_the_cleanup(tmp_path):
+    script = ("import os, signal, sys, tempfile, theme\n"
+              "theme.exit_on_signals()\n"
+              "class Slow(tempfile.TemporaryDirectory):\n"
+              "    def __exit__(self, *args):\n"
+              "        os.kill(os.getpid(), signal.SIGTERM)\n"
+              "        super().__exit__(*args)\n"
+              f"with Slow(dir={str(tmp_path)!r}):\n"
+              "    os.kill(os.getpid(), signal.SIGHUP)\n"
+              "    signal.pause()\n")
+    proc = subprocess.run([sys.executable, "-c", script], env={**os.environ, "PYTHONPATH": str(REPO / "guide/toolkit")})
+    assert proc.returncode == 128 + signal.SIGHUP and list(tmp_path.iterdir()) == []
 
 
 def test_cli_errors(tmp_path, capsys):
