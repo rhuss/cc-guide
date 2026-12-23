@@ -217,3 +217,174 @@ def test_adapter_without_a_theme_block(tmp_path):
     path = tmp_path / "adapter.yaml"
     path.write_text("format: antora\n")
     assert theme.load_adapter_theme(path) is None
+
+
+# --- file scans (research R11, FR-007, FR-008, FR-012) -------------------------------------
+
+
+@pytest.mark.parametrize("css,refs", [
+    ('@import "https://x";', ["https://x"]),
+    ("@import url(x);", ["x"]),
+    ("@import url('https://x') screen;", ["https://x"]),
+    ("@\\69mport 'https://x';", ["https://x"]),
+    ("@import/**/'https://x';", ["https://x"]),
+    ("a{background:\\75rl(https://x)}", ["https://x"]),
+    ("a{background:URL( 'https://x' )}", ["https://x"]),
+    ("a{background:u\\72 l(https://x)}", ["https://x"]),
+    # both strings of research R11 hide the URL from a scan with regular expressions
+    ("a{--x:\\2f\\2a ;background:url(https://x);--y:\\2a\\2f }", ["https://x"]),
+    ('a{content:"/*";background:url(https://x);--y:"*/"}', ["https://x"]),
+    ('@font-face{src:src("https://x")}', ["https://x"]),
+    ('a{background:image-set("https://x" 1x, "y.png" 2x)}', ["https://x", "y.png"]),
+    ('a{background:-webkit-image-set(url(https://x) 1x)}', ["https://x"]),
+    ('a{background:image-set("x.png" type("image/png") 1x)}', ["x.png"]),
+    ("a{background:url(data:image/png;base64,AA==)}", ["data:image/png;base64,AA=="]),
+    ("a{background:url(ht\\74ps://x)}", ["https://x"]),
+    ("/* url(https://x) */ a{color:red}", []),
+    ('a{content:"url(https://x)"}', []),
+    ("a{b:c}/* it's */d{background:url(x.svg)}", ["x.svg"]),
+    ("a:hover>b::after{width:calc(1px + 2%);margin:-1px;color:#url}", []),
+    # custom properties can carry a string into image-set() and src()
+    ('a{--u:"https://x";background:image-set(var(--u) 1x)}', ["var()"]),
+    ('a{--u:"https://x";background:src(var(--u))}', ["var()"]),
+])
+def test_css_references(css, refs):
+    assert theme.css_references(css) == refs
+
+
+@pytest.mark.parametrize("css", [
+    "a{b:c}/* open", 'a{content:"open', "a{content:'a\nb'}", "a{background:url(https://x y)}",
+    "a{background:url(a'b)}", "a{background:url(x", '@charset "shift_jis"; a{b:c}',
+])
+def test_unreadable_css(css):
+    with pytest.raises(ValueError):
+        theme.css_references(css)
+
+
+def files_of(tmp_path, files: dict) -> Path:
+    base = tmp_path / "scan"
+    for rel, content in files.items():
+        path = base / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content) if isinstance(content, bytes) else path.write_text(content)
+    return base
+
+
+FONTS = {"fonts/x.woff2": b"wOF2", "fonts/OFL.txt": "license"}
+ONLY = "only files inside theme/ are allowed"
+
+
+@pytest.mark.parametrize("css,target", [
+    ("a{background:url(https://x/y.png)}", "https://x/y.png"),
+    ('@import "../x.css";', "../x.css"),
+    ("a{background:url(none.png)}", "none.png"),
+    ("a{background:url(../../x)}", "../../x"),
+    ("a{background:url(data:image/png,AA)}", "data:image/png,AA"),
+    ("a{background:url(%2e%2e/x.css)}", "%2e%2e/x.css"),
+    ("a{background:url(/fonts/x.woff2)}", "/fonts/x.woff2"),
+    ("a{background:url(//host/x.woff2)}", "//host/x.woff2"),
+    ('@import "../fonts/OFL.txt";', "../fonts/OFL.txt"),
+])
+def test_stylesheet_reference_problems(css, target, tmp_path):
+    base = files_of(tmp_path, {**FONTS, "css/x.css": css})
+    assert theme.check_files(base, "theme") == [("theme/css/x.css", f"reference to {target}; {ONLY}")]
+
+
+def test_unreadable_stylesheet_is_a_problem(tmp_path):
+    base = files_of(tmp_path, {"x.css": "a{}/*", "y.css": b"a{content:'\xff'}"})
+    out = theme.check_files(base, "theme")
+    assert [loc for loc, _ in out] == ["theme/x.css", "theme/y.css"]
+    assert all(msg.startswith("cannot be read as CSS (") for _, msg in out)
+
+
+def test_clean_theme_files(tmp_path):
+    base = files_of(tmp_path, {
+        **FONTS, "theme.yaml": "schema: 1\n", "data.json": "{}", "img/a.png": b"png", "img/b.svg": CLEAN_SVG,
+        "css/x.css": "@font-face{src:url(../fonts/x.woff2)} a{background:url('../img/b.svg#g')}",
+        "x.css": '@import "css/x.css"; a{background:url(./img/a.png?v=1)}'})
+    assert theme.check_files(base, "theme") == []
+
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">%s</svg>'
+CLEAN_SVG = '<?xml version="1.0" encoding="UTF-8"?>\n' + SVG % (
+    '<style>.a{fill:url(#g)}</style><defs><linearGradient id="g"/></defs><use href="#a"/><use xlink:href="#a"/>'
+    '<path id="a" fill="url(#g)" style="fill:url(#g)" aria-label="it\'s (new)"/>')
+
+
+def test_clean_svg(tmp_path):
+    base = files_of(tmp_path, {"a.svg": CLEAN_SVG, "b.svg": SVG % '<use href="a.svg#a"/>'})
+    assert theme.svg_problems(base / "a.svg", base) == [] and theme.svg_problems(base / "b.svg", base) == []
+
+
+@pytest.mark.parametrize("body,message", [
+    ("<script>1</script>", "<script> is not allowed in an SVG file"),
+    ('<x:script xmlns:x="http://www.w3.org/1999/xhtml">1</x:script>', "<script> is not allowed in an SVG file"),
+    ("<SCRIPT/>", "<SCRIPT> is not allowed in an SVG file"),
+    ("<foreignObject/>", "<foreignObject> is not allowed in an SVG file"),
+    ('<x:img xmlns:x="http://www.w3.org/1999/xhtml" src="https://x"/>', "<img> is not allowed in an SVG file"),
+    ('<g onload="x()"/>', "attribute onload is not allowed in an SVG file"),
+    ('<g xml:base="https://x/"/>', "attribute base is not allowed in an SVG file"),
+    ('<a href="https://x"/>', f"reference to https://x; {ONLY}"),
+    ('<image xlink:href="https://x/y.png"/>', f"reference to https://x/y.png; {ONLY}"),
+    ('<image href="none.png"/>', f"reference to none.png; {ONLY}"),
+    ('<image href="java\tscript:x()"/>', f"reference to java script:x(); {ONLY}"),
+    ('<a><animate attributeName="href" to="https://x"/></a>', "<animate> of href is not allowed in an SVG file"),
+    ('<a><set attributeName="xlink:href" to="#a"/></a>', "<set> of xlink:href is not allowed in an SVG file"),
+    ('<style>@import "https://x";</style>', f"reference to https://x; {ONLY}"),
+    ("<style>a{}/*</style>", "cannot be read as CSS (unterminated comment)"),
+    ('<g style="fill:url(https://x)"/>', f"reference to https://x; {ONLY}"),
+    ('<g fill="url(https://x)"/>', f"reference to https://x; {ONLY}"),
+    ('<g filter="\\75rl(https://x)"/>', f"reference to https://x; {ONLY}"),
+])
+def test_svg_problems(body, message, tmp_path):
+    base = files_of(tmp_path, {"img/a.svg": SVG % body})
+    assert theme.svg_problems(base / "img/a.svg", base) == [message]
+
+
+def test_svg_documents_that_fail(tmp_path):
+    base = files_of(tmp_path, {
+        "a.svg": '<?xml-stylesheet href="https://x"?>' + SVG % "",
+        "b.svg": '<!DOCTYPE svg [<!ENTITY a "b">]>' + SVG % "&a;",
+        "c.svg": "<svg><g></svg>",
+        "d.svg": "<html/>",
+    })
+    out = dict(theme.check_files(base, "theme"))
+    assert out["theme/a.svg"] == "processing instruction xml-stylesheet is not allowed in an SVG file"
+    assert out["theme/b.svg"] == "DOCTYPE is not allowed in an SVG file"
+    assert out["theme/c.svg"].startswith("cannot be read as SVG (")
+    assert out["theme/d.svg"] == "cannot be read as SVG (the root element is html)"
+
+
+@pytest.mark.parametrize("name,message", [
+    ("helper.js", "file type not allowed in a theme"),
+    ("partials/head.hbs", "file type not allowed in a theme"),
+    ("LICENSE", "file type not allowed in a theme"),
+    ('img/a"b.png', theme.NAME_MSG),
+    ("img/a)b.png", theme.NAME_MSG),
+    ("img/a b.png", theme.NAME_MSG),
+    ("guide-theme.css", "guide-theme.css is generated; use another name"),
+])
+def test_file_rules(name, message, tmp_path):
+    base = files_of(tmp_path, {name: ""})
+    assert theme.check_files(base, "theme") == [(f"theme/{name}", message)]
+
+
+def test_links_are_refused(tmp_path):
+    base = files_of(tmp_path, {"a.css": "a{b:c}"})
+    (base / "b.css").symlink_to("a.css")
+    (base / "dir").symlink_to(tmp_path)
+    message = "links are not allowed in a theme"
+    assert theme.check_files(base, "theme") == [("theme/b.css", message), ("theme/dir", message)]
+    link = tmp_path / "theme"
+    link.symlink_to(base)
+    assert theme.check_files(link, "theme") == [("theme", message)]
+
+
+def test_a_font_needs_a_license_file_next_to_it(tmp_path):
+    base = files_of(tmp_path, {"fonts/x.woff2": b"x", "fonts/x.css": "", "OFL.txt": "license"})
+    assert theme.check_files(base, "theme") == [("theme/fonts/x.woff2", "font x.woff2 has no license file")]
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_plain_theme_files_pass(fmt, tmp_path):
+    assert theme.check_files(plain(fmt, tmp_path / "theme"), "theme") == []

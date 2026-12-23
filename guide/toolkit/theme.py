@@ -20,10 +20,14 @@ Syntax Level 3 and fails closed: what it cannot read is a problem.
 from __future__ import annotations
 
 import json
+import os
+import posixpath
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
+from xml.parsers import expat
 
 import yaml
 
@@ -382,3 +386,354 @@ def dump(theme: Theme) -> str:
         lines.append("pdf:")
         lines += [f"  {name}: {_scalar(theme.pdf[name])}" for name in PDF_KEYS if name in theme.pdf]
     return "\n".join(lines) + "\n"
+
+
+# --- stylesheets (research R11) ------------------------------------------------------
+
+REF_FUNCTIONS = ("url", "src", "image-set", "-webkit-image-set")    # a string in them is a reference
+# Functions that put a value from elsewhere into one of them, so its target is unknown.
+DYNAMIC_FUNCTIONS = ("var", "env", "attr", "if", "inherit", "random-item")
+HEX = "0123456789abcdefABCDEF"
+
+
+class _Css:
+    """The tokens of a stylesheet that can load something (CSS Syntax Level 3).
+
+    Escapes are decoded inside the token they belong to, so an escape never starts a
+    comment or a string, and a string never hides a comment. strict raises ValueError for
+    what a browser would repair (an unterminated comment or string, a bad URL); without
+    it, as for SVG attributes that hold plain text, the scan goes on.
+    """
+
+    def __init__(self, text: str, strict: bool = True):
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n").replace("\0", "\ufffd")
+        self.text, self.strict, self.i = text.removeprefix("\ufeff"), strict, 0
+        self.refs: list[tuple[str, str]] = []           # (import or url, target)
+
+    def fail(self, reason: str) -> None:
+        if self.strict:
+            raise ValueError(reason)
+
+    def peek(self, offset: int = 0) -> str:
+        i = self.i + offset
+        return self.text[i] if i < len(self.text) else ""
+
+    def valid_escape(self, offset: int = 0) -> bool:
+        return self.peek(offset) == "\\" and self.peek(offset + 1) not in ("\n", "")
+
+    @staticmethod
+    def name_start(ch: str) -> bool:
+        return ch.isascii() and ch.isalpha() or ch == "_" or ch >= "\x80"
+
+    def ident_starts(self) -> bool:
+        if self.peek() == "-":
+            return self.name_start(self.peek(1)) or self.peek(1) == "-" or self.valid_escape(1)
+        return self.name_start(self.peek()) or self.valid_escape()
+
+    def escape(self) -> str:
+        """The character of the escape at the position after the backslash."""
+        digits = ""
+        while len(digits) < 6 and self.peek() and self.peek() in HEX:
+            digits += self.peek()
+            self.i += 1
+        if not digits:
+            ch = self.peek()
+            self.i += 1
+            return ch
+        if self.peek() and self.peek() in " \t\n":
+            self.i += 1
+        code = int(digits, 16)
+        return chr(code) if 0 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else "\ufffd"
+
+    def name(self) -> str:
+        out = ""
+        while self.peek():
+            ch = self.peek()
+            if self.name_start(ch) or ch.isascii() and ch.isdigit() or ch == "-":
+                out += ch
+                self.i += 1
+            elif self.valid_escape():
+                self.i += 1
+                out += self.escape()
+            else:
+                break
+        return out
+
+    def string(self) -> str:
+        quote, out = self.peek(), ""
+        self.i += 1
+        while True:
+            ch = self.peek()
+            if not ch:
+                self.fail("unterminated string")
+                return out
+            if ch == "\n":
+                self.fail("line break in a string")
+                return out
+            self.i += 1
+            if ch == quote:
+                return out
+            if ch != "\\":
+                out += ch
+            elif self.peek() == "\n":
+                self.i += 1
+            elif self.peek():
+                out += self.escape()
+
+    def space(self) -> None:
+        while self.peek() and self.peek() in " \t\n":
+            self.i += 1
+
+    def url(self) -> str | None:
+        """An unquoted url token after `url(`; None for a bad one."""
+        out = ""
+        while True:
+            ch = self.peek()
+            if not ch:
+                self.fail("unterminated url()")
+                return out
+            if ch in " \t\n":
+                self.space()
+                if self.peek() in (")", ""):
+                    continue
+                break
+            if ch == ")":
+                self.i += 1
+                return out
+            if ch in "\"'(" or ord(ch) < 0x20 or ord(ch) == 0x7F:
+                break
+            if ch == "\\":
+                if not self.valid_escape():
+                    break
+                self.i += 1
+                out += self.escape()
+            else:
+                out += ch
+                self.i += 1
+        self.fail("malformed url()")
+        while self.peek() and self.peek() != ")":        # the remnants of a bad url
+            if self.valid_escape():
+                self.i += 1
+                self.escape()
+            else:
+                self.i += 1
+        self.i += 1
+        return None
+
+    def scan(self) -> list[tuple[str, str]]:
+        open_blocks: list[str] = []                      # function names, "(", "[", "{"
+        importing = False                                # between @import and its target
+        closers = {")": lambda top: top not in ("[", "{"), "]": lambda top: top == "[", "}": lambda top: top == "{"}
+
+        def add(target: str) -> None:
+            nonlocal importing
+            self.refs.append(("import" if importing else "url", target))
+            importing = False
+
+        while ch := self.peek():
+            if ch == "/" and self.peek(1) == "*":
+                end = self.text.find("*/", self.i + 2)
+                if end < 0:
+                    self.fail("unterminated comment")
+                    break
+                self.i = end + 2
+            elif ch in "\"'":
+                value = self.string()
+                if importing or (any(b in REF_FUNCTIONS for b in open_blocks) and open_blocks[-1] != "type"):
+                    add(value)
+            elif ch == "@":
+                self.i += 1
+                if not self.ident_starts():
+                    continue
+                keyword = self.name().lower()
+                importing = keyword == "import"
+                if keyword == "charset" and self.text[self.i:self.i + 8].lower() not in (' "utf-8"', " 'utf-8'"):
+                    self.fail("@charset other than utf-8")
+            elif ch == "#":
+                self.i += 1
+                self.name()
+            elif ch.isascii() and ch.isdigit():
+                self.i += 1
+                while self.peek() and (self.peek().isascii() and self.peek().isdigit() or self.peek() == "."):
+                    self.i += 1
+                if self.ident_starts():                  # the unit; `1url(` is no url()
+                    self.name()
+            elif self.ident_starts():
+                name = self.name().lower()
+                if self.peek() != "(":
+                    continue
+                self.i += 1
+                if name == "url":
+                    start = self.i
+                    self.space()
+                    if self.peek() not in ("\"", "'"):
+                        if (target := self.url()) is not None:
+                            add(target)
+                        continue
+                    self.i = start
+                if any(b in REF_FUNCTIONS for b in open_blocks) and (name in DYNAMIC_FUNCTIONS
+                                                                     or name.startswith("--")):
+                    add(f"{name}()")
+                open_blocks.append(name)
+            else:
+                self.i += 1
+                if ch in "([{":
+                    if ch == "{" and not open_blocks:
+                        importing = False
+                    open_blocks.append(ch)
+                elif ch in closers:
+                    if open_blocks and closers[ch](open_blocks[-1]):
+                        open_blocks.pop()
+                elif ch == ";" and not open_blocks:
+                    importing = False
+        return self.refs
+
+
+def css_references(text: str) -> list[str]:
+    """Everything a stylesheet refers to: `@import` targets, `url()` and `src()`, and the
+    strings inside `image-set()`. A function such as var() inside one of them is listed as
+    `var()`, because its target is unknown. Raises ValueError(reason) for unreadable CSS."""
+    return [target for _, target in _Css(text).scan()]
+
+
+# --- files of a theme (FR-007, FR-008, FR-012) -------------------------------------------
+
+SHEETS, LICENSES, DATA = (".css",), (".txt", ".md"), (".yaml", ".yml", ".json")
+IMAGES = (".svg", ".png", ".jpg", ".webp")
+ALLOWED = (*SHEETS, *FONT_FORMATS, *LICENSES, *DATA, *IMAGES)
+XHTML = "http://www.w3.org/1999/xhtml"
+LINKS_MSG = "links are not allowed in a theme"
+
+
+def _reference_problem(target: str, holder: str, base: Path, suffixes: tuple[str, ...] = ()) -> str | None:
+    """The message for a reference in the file holder (relative to base) that does not
+    lead to a file inside base; suffixes limits the file type."""
+    message = f"reference to {_got(target)}; only files inside theme/ are allowed"
+    path = re.split(r"[?#]", target, maxsplit=1)[0]
+    if not path or not PATH_RE.fullmatch(path) or path.startswith("/"):
+        return message
+    rel = posixpath.normpath(posixpath.join(posixpath.dirname(holder), path))
+    if rel.startswith("../") or rel == ".." or not (base / rel).is_file():
+        return message
+    if suffixes and PurePosixPath(rel).suffix.lower() not in suffixes:
+        return message
+    return None
+
+
+def _css_problems(text: str, holder: str, base: Path, svg: bool = False, strict: bool = True) -> list[str]:
+    """Problems of a stylesheet (or, with svg, of CSS inside an SVG file, where a
+    reference to a fragment stays in the same file)."""
+    try:
+        refs = _Css(text, strict).scan()
+    except ValueError as err:
+        return [f"cannot be read as CSS ({err})"]
+    out = []
+    for kind, target in refs:
+        if svg and kind == "url" and target.startswith("#"):
+            continue
+        problem = _reference_problem(target, holder, base, SHEETS if kind == "import" else ())
+        if problem:
+            out.append(problem)
+    return out
+
+
+def _local(name: str) -> tuple[str, str]:
+    """(namespace, local name) of an ElementTree name."""
+    space, _, local = name[1:].partition("}") if name.startswith("{") else ("", "", name)
+    return space, local
+
+
+def svg_problems(path: Path, base: Path) -> list[str]:
+    """Code and references in an SVG file that a theme must not have (base: the theme)."""
+    path, base = Path(path), Path(base)
+    data = path.read_bytes()
+    out: list[str] = []
+    parser = expat.ParserCreate()
+
+    def doctype(*_: Any) -> None:
+        raise ValueError("DOCTYPE is not allowed in an SVG file")
+
+    parser.StartDoctypeDeclHandler = doctype            # before any entity can expand
+    parser.ProcessingInstructionHandler = lambda name, _: out.append(
+        f"processing instruction {_got(name)} is not allowed in an SVG file")
+    try:
+        parser.Parse(data, True)
+        root = ET.fromstring(data)
+    except ValueError as err:
+        return [str(err)]
+    except (expat.ExpatError, ET.ParseError, LookupError) as err:
+        return [f"cannot be read as SVG ({err})"]
+    if _local(root.tag)[1] != "svg":
+        return out + [f"cannot be read as SVG (the root element is {_got(_local(root.tag)[1])})"]
+    holder = path.relative_to(base).as_posix()
+    for element in root.iter():
+        space, name = _local(element.tag)
+        if name.lower() in ("script", "foreignobject") or space == XHTML:
+            out.append(f"<{name}> is not allowed in an SVG file")
+            continue
+        if name.lower() == "style":
+            out += _css_problems("".join(element.itertext()), holder, base, svg=True)
+        for raw, value in element.attrib.items():
+            attr = _local(raw)[1]
+            if attr.lower().startswith("on") or attr == "base":
+                out.append(f"attribute {attr} is not allowed in an SVG file")
+            elif attr.lower() == "href":
+                target = value.strip()
+                if target and not target.startswith("#") and (p := _reference_problem(target, holder, base)):
+                    out.append(p)
+            elif attr == "attributeName" and value.strip().rpartition(":")[2].lower() == "href":
+                out.append(f"<{name}> of {_got(value.strip())} is not allowed in an SVG file")
+            else:
+                out += _css_problems(value, holder, base, svg=True, strict=attr == "style")
+    return out
+
+
+def _walk(base: Path) -> tuple[list[str], list[str]]:
+    """Files and symbolic links below base, as sorted relative paths (links are not followed)."""
+    files, links = [], []
+    for folder, dirs, names in os.walk(base):
+        for name in sorted(dirs) + sorted(names):
+            path = Path(folder) / name
+            if path.is_symlink():
+                links.append(path.relative_to(base).as_posix())
+            elif name in names:
+                files.append(path.relative_to(base).as_posix())
+    return sorted(files), sorted(links)
+
+
+def check_files(base: Path, prefix: str) -> Pairs:
+    """Problems of the files below a theme directory; prefix names it in messages."""
+    base = Path(base)
+    if base.is_symlink():
+        return [(prefix, LINKS_MSG)]
+    files, links = _walk(base)
+    out: Pairs = []
+
+    def add(rel: str, message: str) -> None:
+        out.append((f"{prefix}/{rel}" if prefix else rel, message))
+
+    for rel in links:
+        add(rel, LINKS_MSG)
+    licensed = {posixpath.dirname(rel) for rel in files if PurePosixPath(rel).suffix.lower() in LICENSES}
+    for rel in files:
+        path, suffix = base / rel, PurePosixPath(rel).suffix.lower()
+        if suffix not in ALLOWED or not path.is_file():
+            add(rel, "file type not allowed in a theme")
+        elif not PATH_RE.fullmatch(rel):
+            add(rel, NAME_MSG)
+        elif rel.lower() == GENERATED_CSS:
+            add(rel, f"{GENERATED_CSS} is generated; use another name")
+        elif suffix in FONT_FORMATS and posixpath.dirname(rel) not in licensed:
+            add(rel, f"font {PurePosixPath(rel).name} has no license file")
+        elif suffix == ".css":
+            try:
+                text = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                add(rel, "cannot be read as CSS (not UTF-8 text)")
+                continue
+            for message in _css_problems(text, rel, base):
+                add(rel, message)
+        elif suffix == ".svg":
+            for message in svg_problems(path, base):
+                add(rel, message)
+    return out
