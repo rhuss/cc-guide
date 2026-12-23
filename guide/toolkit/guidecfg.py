@@ -6,7 +6,8 @@
 """Load and validate a guide project's configuration files.
 
   guide.yaml     project configuration (format, personas, sections, internal part,
-                 optional Antora branding block, optional gfm publish block)
+                 optional Antora branding block, optional gfm publish block, origin of an
+                 adopted project theme)
   baseline.yaml  pinned sources and change requests
   inputs.yaml    input register (references only, never raw content)
 
@@ -17,7 +18,8 @@ Usage: uv run tools/guide/guidecfg.py validate [--allow-missing-front-page] [--r
          exits 1 and prints one `file:key: message` line per problem; the branding
          block and the overlay directory ui/supplemental/ are checked by
          tools/guide/branding.py (its lines name their own location, for example
-         `ui/supplemental:css/x.css: ...`), and its warnings print as
+         `ui/supplemental:css/x.css: ...`), the project theme in theme/ by
+         tools/guide/theme.py, and their warnings print as
          `location: warning: ...` without changing the exit status
        uv run tools/guide/guidecfg.py get KEY [--root DIR]
          prints one value: title, slug, format, rigor, internal.enabled,
@@ -46,6 +48,7 @@ from typing import Any
 import yaml
 
 import branding
+import theme
 
 FORMATS = ("antora", "mkdocs", "gfm")
 RIGORS = ("fast", "standard", "strict")
@@ -90,6 +93,9 @@ WHY_ID = "why"                         # reserved: why:<slot>@<fingerprint> cite
 DEFAULT_FRONT_PAGE = "../README.md"    # embedded.front_page when guide.yaml does not set it
 LOCAL_FILE = "confidential.local.yaml"  # git-ignored confidential data of an embedded or in-repo guide
 PR_CHECK = ("off", "on")
+THEME_SOURCES = ("catalog", "builtin")
+THEME_VARIANTS = ("native", "mapped", "drafted")
+VERSION_RE = re.compile(r"\d+\.\d+\.\d+")   # used with fullmatch
 
 
 class ConfigError(Exception):
@@ -164,6 +170,18 @@ class Pages:
 
 
 @dataclass
+class ThemeOrigin:
+    """The guide.yaml `theme` block (specs/010-theme-packs): the pack the project theme
+    was adopted from, and the checksum of every file as adopted. tools/guide/themepack.py
+    writes it; a hand-written theme has none."""
+    pack: str
+    version: str
+    source: str                 # catalog or builtin
+    variant: str                # native, mapped, or drafted
+    files: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class Guide:
     root: Path
     schema: int
@@ -190,6 +208,8 @@ class Guide:
     publish: Publish | None = None
     # The `pages` block (None when the guide is not published with GitHub Pages).
     pages: Pages | None = None
+    # The `theme` block: where the project theme in theme/ came from (None without one).
+    theme: ThemeOrigin | None = None
 
     @property
     def slug(self) -> str:
@@ -567,11 +587,12 @@ class _Checker:
 
 GUIDE_KEYS = {"schema", "title", "format", "personas", "sections", "rigor", "internal",
               "clusters", "validate", "drift", "upstream", "branding", "embedded", "publish",
-              "pages"}
+              "pages", "theme"}
 EMBEDDED_KEYS = {"front_page", "developer_readme", "stubs", "pr_check"}
 PUBLISH_KEYS = {"page", "target"}
 PAGES_KEYS = {"enabled", "url"}
 PAGES_FORMATS = ("antora", "mkdocs")
+THEME_KEYS = {"pack", "version", "source", "variant", "files"}
 
 
 def load_adapter(root: Path, required: bool = True) -> Adapter | None:
@@ -682,6 +703,9 @@ def load_guide(root: Path) -> Guide:
     pages = None
     if "pages" in data:
         pages = _load_pages(c, data.get("pages"), fmt)
+    origin = None
+    if data.get("theme") is not None:
+        origin = _load_theme(c, data["theme"])
 
     c.raise_if_any()
     # confidential.local.yaml belongs to embedded and in-repo guides; a guide at the top of
@@ -692,7 +716,7 @@ def load_guide(root: Path) -> Guide:
                  sections=sections, rigor=rigor, internal_enabled=internal_enabled,
                  confidential_terms=terms + local_terms, confidential_patterns=patterns + local_patterns,
                  clusters=clusters, extra_queries=extra, drift_schedule=schedule, upstream_target=target,
-                 branding=brand, embedded=embedded, publish=publish, pages=pages)
+                 branding=brand, embedded=embedded, publish=publish, pages=pages, theme=origin)
 
 
 def _load_embedded(c: _Checker, root: Path, value: Any, fmt: Any, internal_enabled: bool,
@@ -763,6 +787,24 @@ def _load_pages(c: _Checker, value: Any, fmt: Any) -> Pages:
         c.add("pages.url", f"must be an https URL ending in a slash (got {url!r})")
         url = ""
     return Pages(enabled=enabled, url=url)
+
+
+def _load_theme(c: _Checker, value: Any) -> ThemeOrigin:
+    block = c.mapping(value, "theme", THEME_KEYS, THEME_KEYS)
+    pack = c.slug(block["pack"], "theme.pack") if block.get("pack") else ""
+    version = str(block.get("version", ""))
+    if version and not VERSION_RE.fullmatch(version):
+        c.add("theme.version", f"must be MAJOR.MINOR.PATCH (got {version})")
+    source = c.enum(block.get("source"), "theme.source", THEME_SOURCES, "catalog")
+    variant = c.enum(block.get("variant"), "theme.variant", THEME_VARIANTS, "native")
+    files = block.get("files")
+    if files is not None and not isinstance(files, dict):
+        c.add("theme.files", "must be a mapping")
+        files = None
+    for path, checksum in (files or {}).items():
+        if not isinstance(checksum, str) or not SHA256_RE.match(checksum):
+            c.add(f"theme.files.{path}", "must be a sha256 checksum")
+    return ThemeOrigin(pack, version, source, variant, {str(k): str(v) for k, v in (files or {}).items()})
 
 
 def _load_publish(c: _Checker, root: Path, value: Any, fmt: Any) -> Publish | None:
@@ -1234,7 +1276,8 @@ def _unique(c: _Checker, key: str, ids: list[str]) -> None:
 
 
 def validate(root: Path, allow_missing_front_page: bool = False) -> tuple[list[str], list[str]]:
-    """Problem and warning lines of guide.yaml, baseline.yaml, inputs.yaml, and the branding.
+    """Problem and warning lines of guide.yaml, baseline.yaml, inputs.yaml, the branding, and
+    the project theme.
 
     For an embedded guide the front page must exist, unless allow_missing_front_page is
     set (create validates before it writes the front page).
@@ -1255,6 +1298,9 @@ def validate(root: Path, allow_missing_front_page: bool = False) -> tuple[list[s
             problems.append(f"guide.yaml:publish.page: {rel} not found")
     brand_problems, warnings = branding.check_guide(root)
     problems.extend(line for line in brand_problems if line not in problems)
+    theme_problems, theme_warnings = theme.check_guide(root)
+    problems.extend(line for line in (f"{loc}: {msg}" for loc, msg in theme_problems) if line not in problems)
+    warnings = warnings + [f"{loc}: warning: {msg}" for loc, msg in theme_warnings]
     return problems, warnings
 
 

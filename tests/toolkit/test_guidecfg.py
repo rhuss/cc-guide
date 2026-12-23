@@ -1231,3 +1231,59 @@ def test_why_source_id_reserved(render_fixture_guide):
     with pytest.raises(ConfigError) as err:
         guidecfg.load_baseline(render_fixture_guide)
     assert "the source id 'why' is reserved for Why card citations" in str(err.value) + " ".join(err.value.lines())
+
+
+# --- the project theme and its origin (specs/010-theme-packs) ---------------------------------
+
+THEMES = Path(__file__).resolve().parents[1] / "fixtures" / "themes" / "plain"
+ORIGIN = {"pack": "ember", "version": "1.2.0", "source": "catalog", "variant": "native",
+          "files": {"theme.yaml": "a" * 64, "fonts/x.woff2": "0" * 64}}
+
+
+def add_theme(root: Path, fmt: str = "antora") -> Path:
+    shutil.copytree(THEMES / "shared", root / "theme")
+    shutil.copy(THEMES / fmt / "theme.yaml", root / "theme" / "theme.yaml")
+    return root / "theme" / "theme.yaml"
+
+
+def test_theme_origin(render_fixture_guide):
+    root = render_fixture_guide
+    assert guidecfg.load_guide(root).theme is None
+    add_theme(root)
+    edit(root / "guide.yaml", lambda d: d.update(theme=ORIGIN))
+    assert guidecfg.validate(root) == ([], [])
+    assert guidecfg.load_guide(root).theme == guidecfg.ThemeOrigin(**ORIGIN)
+
+
+@pytest.mark.parametrize("change,problem", [
+    ({"variant": "copied"}, "guide.yaml:theme.variant: must be one of native, mapped, drafted (got 'copied')"),
+    ({"source": "web"}, "guide.yaml:theme.source: must be one of catalog, builtin (got 'web')"),
+    ({"version": "1.2"}, "guide.yaml:theme.version: must be MAJOR.MINOR.PATCH (got 1.2)"),
+    ({"pack": "Not A Slug"}, "guide.yaml:theme.pack: must be a lowercase slug (got 'Not A Slug')"),
+    ({"files": {"theme.yaml": "abc"}}, "guide.yaml:theme.files.theme.yaml: must be a sha256 checksum"),
+    ({"files": ["theme.yaml"]}, "guide.yaml:theme.files: must be a mapping"),
+    ({"url": "x"}, "guide.yaml:theme.url: unknown key"),
+    ({"pack": None}, "guide.yaml:theme.pack: required"),
+])
+def test_theme_origin_problems(render_fixture_guide, change, problem):
+    root = render_fixture_guide
+    add_theme(root)
+    edit(root / "guide.yaml", lambda d: d.update(theme={**ORIGIN, **change}))
+    assert guidecfg.validate(root)[0] == [problem]
+
+
+def test_theme_problems_fail_validate_and_warnings_do_not(render_fixture_guide):
+    root = render_fixture_guide
+    path = add_theme(root)
+    edit(path, lambda d: d["colors"].update(text="#777777"))
+    proc = run_cli(root, "validate")
+    assert proc.returncode == 0 and "theme/theme.yaml:colors.text: warning: contrast" in proc.stdout
+    edit(path, lambda d: d["colors"].update(layout="wide"))
+    proc = run_cli(root, "validate")
+    assert proc.returncode == 1
+    assert "theme/theme.yaml:colors.layout: not a theme option of the antora adapter\n" in proc.stdout
+
+
+def test_theme_block_without_a_theme(render_fixture_guide):
+    edit(render_fixture_guide / "guide.yaml", lambda d: d.update(theme=ORIGIN))
+    assert guidecfg.validate(render_fixture_guide)[0] == ["guide.yaml:theme: theme/theme.yaml not found"]
