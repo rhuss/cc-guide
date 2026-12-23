@@ -112,3 +112,103 @@ accent_restore_selectors:
   - {selector: '.doc a.unresolved', property: color, value: '#e00'}
   # The active table-of-contents entry keeps its dark text on hover.
   - {selector: '.toc .toc-menu a.is-active', property: color, value: '#151515'}
+
+# Project themes (specs/010-theme-packs): per option of the adapter's `theme` block, and per
+# font role, the rules of css/site.css that branding.py overrides in theme/guide-theme.css.
+# The bundle's stylesheet carries literal values, so its custom properties have no effect
+# and the selectors themselves are overridden. Each entry is also a contract rule
+# (theme:<selector>): site.css must have a rule for the selector with this stock value.
+#   mix    [option, share]: the value is the option's color with that share of another one
+#   media  the media query of the bundle's rule (default: screen, so that the bundle's
+#          print rules keep a printed page black on white)
+# The accent, hover, and restore selectors above serve the theme's accent as well.
+theme_selectors:
+  header_background:
+    - {selector: '.navbar', property: background, value: '#151515'}
+    # The search field, menus, and hover shades sit on the header or drop out of it.
+    - {selector: '#search-input', property: background, value: '#1f1f1f', mix: [header_text, 0.08]}
+    - {selector: '#search-input:focus', property: background-color, value: '#292929', mix: [header_text, 0.16]}
+    - {selector: '.navbar-end .navbar-link:hover', property: background, value: '#1f1f1f', mix: [header_text, 0.08], media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-end>a.navbar-item:hover', property: background, value: '#1f1f1f', mix: [header_text, 0.08], media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-item.has-dropdown:hover .navbar-link', property: background, value: '#1f1f1f', mix: [header_text, 0.08], media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-dropdown', property: background-color, value: '#292929', mix: [header_text, 0.08], media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-dropdown a.navbar-item:hover', property: background-color, value: '#383838', mix: [header_text, 0.16], media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-menu', property: background, value: '#292929', mix: [header_text, 0.08], media: 'screen and (max-width:1023px)'}
+    - {selector: '.navbar-menu .navbar-link:hover', property: background-color, value: '#383838', mix: [header_text, 0.16], media: 'screen and (max-width:1023px)'}
+    - {selector: '.navbar-menu a.navbar-item:hover', property: background-color, value: '#383838', mix: [header_text, 0.16], media: 'screen and (max-width:1023px)'}
+  header_text:
+    - {selector: '.navbar', property: color, value: '#fff'}
+    - {selector: '.navbar-brand .navbar-item:first-child', property: color, value: '#fff'}
+    - {selector: '.navbar-brand .navbar-item:first-child a', property: color, value: '#fff'}
+    - {selector: '.navbar-item', property: color, value: '#fff'}
+    - {selector: '.navbar-link', property: color, value: '#fff'}
+    - {selector: '.navbar-end .navbar-link', property: color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-end>.navbar-item', property: color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-end .navbar-link:hover', property: color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-end>a.navbar-item:hover', property: color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-item.has-dropdown:hover .navbar-link', property: color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-end .navbar-link:after', property: border-color, value: '#fff', media: 'screen and (min-width:1024px)'}
+    - {selector: '.navbar-burger', property: color, value: '#fff'}
+    - {selector: '.navbar-burger span', property: background, value: '#fff'}
+    - {selector: '.navbar .button', property: color, value: '#fff'}
+    - {selector: '#search-input', property: color, value: '#fff'}
+  # The rule under the header is an inset shadow, as in the neutral theme, so the header
+  # keeps its height.
+  header_rule:
+    - {selector: '.navbar', property: box-shadow, value: '#151515'}
+  page_background:
+    - {selector: 'body', property: background, value: '#fff'}
+    - {selector: '.skip-link', property: background, value: '#fff'}
+    - {selector: '.doc .exampleblock>.content', property: background, value: '#fff'}
+    # Tinted areas of the page follow it, so the text on them stays readable.
+    - {selector: '.doc pre.highlight code', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc pre:not(.highlight)', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc p code', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc thead code', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc kbd', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc .quoteblock', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc .admonitionblock td.content', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.sidebar.toc .toc-menu a:focus', property: background, value: '#f2f2f2', mix: [text, 0.055]}
+    - {selector: '.doc h1.sect0', property: background, value: '#e0e0e0', mix: [text, 0.13]}
+    - {selector: '.doc .sidebarblock', property: background, value: '#c7c7c7', mix: [text, 0.24]}
+  text:
+    - {selector: 'body', property: color, value: '#151515'}
+    - {selector: '.doc', property: color, value: '#151515'}
+    - {selector: '.doc h1', property: color, value: '#151515'}
+    - {selector: '.doc h2', property: color, value: '#151515'}
+    - {selector: '.doc h3', property: color, value: '#151515'}
+    - {selector: '.doc h4', property: color, value: '#151515'}
+    - {selector: '.doc h5', property: color, value: '#151515'}
+    - {selector: '.doc h6', property: color, value: '#151515'}
+    - {selector: '.doc p code', property: color, value: '#151515'}
+    - {selector: '.doc thead code', property: color, value: '#151515'}
+    - {selector: '.nav-menu h3.title', property: color, value: '#292929'}
+    - {selector: '.toc .toc-menu h3', property: color, value: '#151515'}
+    # Secondary text is the text color faded into the page.
+    - {selector: '.toc-menu', property: color, value: '#4d4d4d', mix: [page_background, 0.24]}
+    - {selector: '.doc .quoteblock', property: color, value: '#4d4d4d', mix: [page_background, 0.24]}
+    - {selector: '.nav-panel-explore .context', property: color, value: '#4d4d4d', mix: [page_background, 0.24]}
+    - {selector: '.toolbar', property: color, value: '#4d4d4d', mix: [page_background, 0.24]}
+  sidebar_background:
+    - {selector: '.nav', property: background, value: '#f2f2f2'}
+    - {selector: '.nav-panel-explore', property: background, value: '#f2f2f2'}
+    - {selector: '.toolbar', property: background-color, value: '#f2f2f2'}
+    - {selector: '.nav-panel-explore .components', property: background, value: '#e0e0e0', mix: [text, 0.08]}
+    - {selector: '.page-versions .version-menu', property: background-color, value: '#e0e0e0', mix: [text, 0.08]}
+  heading_font:
+    - {selector: '.navbar', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h1', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h2', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h3', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h4', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h5', property: font-family, value: 'Red Hat Display'}
+    - {selector: '.doc h6', property: font-family, value: 'Red Hat Display'}
+  body_font:
+    - {selector: 'body', property: font-family, value: 'Red Hat Text'}
+    - {selector: '#search-input', property: font-family, value: 'Red Hat Text'}
+    - {selector: '.doc .conum[data-value]', property: font-family, value: 'Red Hat Text'}
+    - {selector: '.doc .source-toolbox', property: font-family, value: 'Red Hat Text'}
+  code_font:
+    - {selector: 'pre', property: font-family, value: 'Red Hat Mono'}
+    - {selector: 'code', property: font-family, value: 'Red Hat Mono'}
+    - {selector: 'kbd', property: font-family, value: 'Red Hat Mono'}

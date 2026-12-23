@@ -981,8 +981,9 @@ def check_bundle(bundle: Path, contract: Path | None = None) -> list[str]:
     """The contract lines a UI bundle (directory or zip) fails; empty when all hold.
 
     Every rule of contract.yaml, plus one rule per accent selector (accent:<selector>)
-    and per restore selector (restore:<selector>): css/site.css must have a rule for the
-    selector with the stock color (or the entry's value for accent_restore_selectors).
+    and per restore selector (restore:<selector>), and one per selector a project theme
+    overrides (theme:<selector>): css/site.css must have a rule for the selector with the
+    stock color (or the entry's value for accent_restore_selectors and theme_selectors).
     """
     data = load_contract(contract)
     read = _bundle_reader(bundle)
@@ -1008,9 +1009,13 @@ def check_bundle(bundle: Path, contract: Path | None = None) -> list[str]:
     css = read(SITE_CSS)
     groups = (("accent_selectors", "accent", lambda e: data["accent_color"]),
               ("accent_hover_selectors", "accent", lambda e: data["accent_hover_color"]),
-              ("accent_restore_selectors", "restore", lambda e: e["value"]))
+              ("accent_restore_selectors", "restore", lambda e: e["value"]),
+              ("theme_selectors", "theme", lambda e: e["value"]))
     for key, prefix, value_of in groups:
-        for entry in data.get(key) or []:
+        entries = data.get(key) or []
+        if isinstance(entries, dict):       # theme_selectors: a list per theme option
+            entries = [entry for option in entries.values() for entry in option]
+        for entry in entries:
             rid, value = f"{prefix}:{entry['selector']}", str(value_of(entry))
             if css is None:
                 out.append(f"contract: {rid}: {SITE_CSS}: missing file")

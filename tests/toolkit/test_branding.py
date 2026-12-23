@@ -722,6 +722,11 @@ def contract_parts(contract: dict) -> list[tuple[str, str]]:
     return parts
 
 
+def theme_entries(contract: dict) -> list[dict]:
+    """Every theme_selectors entry of the contract (specs/010-theme-packs)."""
+    return [entry for option in contract["theme_selectors"].values() for entry in option]
+
+
 def rule_needles(rule: dict) -> list[str]:
     """Every string and regular expression of a contract rule, in check order."""
     return list(rule.get("contains") or []) + list(rule.get("matches") or [])
@@ -756,6 +761,9 @@ def synthetic_bundle(dest: Path, contract: dict, broken: str | None = None, need
         for entry in contract[key]:
             if f"{prefix}:{entry['selector']}" != broken:
                 css.append(f"{entry['selector']}{{{entry['property']}:{color or entry['value']}}}")
+    for entry in theme_entries(contract):       # " {": not the literal text of the site-css rules
+        if f"theme:{entry['selector']}" != broken:
+            css.append(f"{entry['selector']} {{ {entry['property']}: {entry['value']} }}")
     files["css/site.css"] = css + files.get("css/site.css", [])
     for rel, lines in files.items():
         path = dest / rel
@@ -789,6 +797,27 @@ def test_contract_names_every_missing_part(tmp_path):
         assert len(lines) == 1 and lines[0].startswith(f"contract: {rule_id}: "), (rule_id, lines)
         zipped = branding.check_bundle(zip_dir(bundle, tmp_path / f"b{i}.zip"), CONTRACT)
         assert zipped == lines
+
+
+def test_contract_names_every_missing_theme_selector(tmp_path):
+    contract = branding.load_contract(CONTRACT)
+    selectors = {entry["selector"] for entry in theme_entries(contract)}
+    assert len(selectors) > 40
+    for i, selector in enumerate(sorted(selectors)):
+        bundle = synthetic_bundle(tmp_path / f"t{i}", contract, broken=f"theme:{selector}")
+        lines = branding.check_bundle(bundle, CONTRACT)
+        assert lines and all(line.startswith(f"contract: theme:{selector}: css/site.css: no rule for ")
+                             for line in lines), (selector, lines)
+
+
+def test_theme_selectors_cover_every_antora_option():
+    contract = branding.load_contract(CONTRACT)
+    options = set(yaml.safe_load((REPO / "guide/adapters/antora/adapter.yaml").read_text())["theme"]["colors"])
+    accents = {"accent", "accent_hover"}            # the accent, hover, and restore selectors serve these
+    assert set(contract["theme_selectors"]) == options - accents | {"heading_font", "body_font", "code_font"}
+    for entry in theme_entries(contract):
+        assert set(entry) <= {"selector", "property", "value", "mix", "media"}
+        assert "mix" not in entry or (entry["mix"][0] in options and 0 < entry["mix"][1] < 1)
 
 
 def test_contract_names_every_missing_string(tmp_path):
