@@ -9,7 +9,7 @@
 
 **Overall score: 98%** (55 of 56 checks: 33 functional requirements, 7 success criteria, 16 edge cases)
 
-FR-006 is partial: links and spans inside printed headings use the body font. `theme: neutral` does the same, and FR-013 and FR-014 tie the two together. The author accepted it as a known limit (`guide/docs/themes.md`); spec.md does not mention the exception.
+FR-006 is partial: links and spans inside printed headings use the body font. `theme: neutral` does the same, and FR-013 and FR-014 tie the two together. The author accepted it as a known limit (`guide/docs/themes.md`), and FR-006 now records the exception, so the implementation meets the spec as amended.
 
 ## Deep Review Report
 
