@@ -1,4 +1,5 @@
 """Workflow templates: guide-drift.yml and guide-pr-check.yml (specs/005-embedded-guide, T044)."""
+import json
 import re
 from pathlib import Path
 
@@ -420,3 +421,12 @@ def test_catalog_examples_are_valid():
     blocks = re.findall(r"```yaml\n(.*?)```", (CATALOG / "CONTRIBUTING.md").read_text(), re.S)
     intent, manifest = (yaml.safe_load(block) for block in blocks)
     assert theme.parse_intent(intent, None)[1] == [] and themepack.parse_manifest(manifest, None)[1] == []
+
+
+def test_versions_with_theme_packs():
+    root = GUIDE.parent
+    versions = [json.loads((root / p).read_text())["version"] for p in
+                ("guide/.claude-plugin/plugin.json", "guide/.codex-plugin/plugin.json")]
+    versions += [p["version"] for p in json.loads((root / ".claude-plugin/marketplace.json").read_text())["plugins"]]
+    assert len(set(versions)) == 1 and tuple(map(int, versions[0].split("."))) >= (0, 8, 0)
+    assert _toolkit_version() >= (0, 10, 0)

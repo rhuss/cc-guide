@@ -100,8 +100,8 @@ upstream:
 #     theme.yaml: <sha256>
 
 # Branding (antora format only; MkDocs and gfm guides fail validation with this block).
-# /guide:create writes it for every Antora guide; without it the guide shows the stock
-# Red Hat Demo Platform look. Set exactly one of logo_text, wordmark, or logo.
+# /guide:create writes it for every Antora guide; without it the guide shows the
+# look of the pinned UI bundle. Set exactly one of logo_text, wordmark, or logo.
 # logo_text renders the Red Hat logo (the Red Hat hat, a divider, and the text) and is
 # meant for guides about Red Hat products; wordmark is a text logo without the hat for
 # any other guide; logo is your own SVG (with logo_alt). theme: neutral adds the

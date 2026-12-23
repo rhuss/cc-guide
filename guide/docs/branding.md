@@ -2,7 +2,9 @@
 
 A `branding` block in `guide.yaml` sets the look of an Antora guide: the header logo, its alt text, the footer, the browser-tab icon, the accent color, and the theme. `/guide:create` writes one for every new Antora guide, with the neutral theme described below and either the Red Hat logo with the product name or a text logo without the Red Hat hat. The overlay directory `ui/supplemental/` covers anything else. Branding applies to both site views and to the PDF.
 
-A guide without a block shows the stock UI bundle, which looks like a Red Hat Demo Platform lab: the header shows the "Red Hat | Demo Platform" logo, and the footer says "Powered by Red Hat Demo Platform" with a link to demo.redhat.com. Guides created before toolkit 0.4.0 keep that look, or their own branding, until the author changes the block; a toolkit refresh alone changes nothing.
+Colors and fonts can also come from a project theme (`theme/theme.yaml`, toolkit 0.10.0), which sets more of them and works for every format; see [themes.md](themes.md). In a guide with a project theme, this block sets the logo, its alt text, the footer, and the favicon, and `theme` and `color` must be left out.
+
+A guide without a block shows the look of the pinned UI bundle: the header shows the "Red Hat | Demo Platform" logo, and the footer says "Powered by Red Hat Demo Platform" with a link to demo.redhat.com. Guides created before toolkit 0.4.0 keep that look, or their own branding, until the author changes the block; a toolkit refresh alone changes nothing.
 
 Branding is available for the antora format only. A `branding` block in a MkDocs or gfm guide fails validation, and every key is reported as not supported by that adapter.
 
@@ -24,10 +26,10 @@ These five lines are enough for a header that reads "Red Hat | Agent Starter Kit
 | `wordmark` | text logo without the Red Hat hat | none | one line, 1 to 40 characters after trimming; every character must exist in Red Hat Display |
 | `logo` | path to your own SVG logo | none | an `.svg` file inside the guide project; requires `logo_alt` |
 | `logo_alt` | alt text of the header logo | `Red Hat <logo_text>`, or the `wordmark` | one non-empty line; required with `logo` |
-| `theme` | `neutral` or `stock` | `stock` | `neutral` adds the vendored Red Hat fonts and a red rule under the header; see below |
+| `theme` | `neutral` or `stock` | `stock` | `neutral` adds the vendored Red Hat fonts and a red rule under the header; see below; not with a project theme |
 | `footer` | `rhdp`, `none`, or `{text, url}` | `none` | `text` is required in the mapping; `url` is an absolute `http` or `https` address |
 | `favicon` | path to the browser-tab icon | the bundle's icon | an `.ico`, `.png`, or `.svg` file inside the guide project |
-| `color` | accent color `"#rrggbb"` | the bundle's blue (`#06c`, that is `#0066cc`) | six hexadecimal digits; quote it, because `#` starts a YAML comment |
+| `color` | accent color `"#rrggbb"` | the bundle's blue (`#06c`, that is `#0066cc`) | six hexadecimal digits; quote it, because `#` starts a YAML comment; not with a project theme |
 
 Paths are relative to the guide root and must stay inside the guide project: absolute paths, `..`, and symbolic links that resolve outside are rejected. Keep your own files in `branding/` (`/guide:create` copies them there).
 
@@ -41,13 +43,13 @@ With the stock theme, the text stays an SVG `<text>` element. The header shows t
 
 ### Wordmark
 
-`wordmark` is a text logo without the Red Hat hat, for guides that are not about a Red Hat product. The text is drawn white as Red Hat Display Medium outlines, at the size of the product name in the `logo_text` layout and centered vertically in the header. It needs no installed font and looks the same everywhere, with either theme. Every character must exist in Red Hat Display (Latin, Latin Extended, and common punctuation); others fail validation, for example `guide.yaml:branding.wordmark: no glyph for "漢" (U+6F22) in Red Hat Display`. The alt text defaults to the wordmark.
+`wordmark` is a text logo without the Red Hat hat, for guides that are not about a Red Hat product. The text is drawn white as Red Hat Display Medium outlines, at the size of the product name in the `logo_text` layout and centered vertically in the header. It needs no installed font and looks the same everywhere, with either theme. Every character must exist in Red Hat Display (Latin, Latin Extended, and common punctuation); others fail validation, for example `guide.yaml:branding.wordmark: no glyph for "漢" (U+6F22) in Red Hat Display`. The alt text defaults to the wordmark. With a project theme that sets a font, the wordmark uses the theme's heading font and header text color, and the characters are checked against that font.
 
 Characters such as `&`, `<`, `>`, and quotes appear literally in the logo, the alt text, and the footer; they never become markup.
 
 ### Custom logo
 
-Your own logo is copied unchanged and shown as an image in the site header and on the PDF title page. It is never inserted as markup, so a script or event handler inside the SVG does not run there. The file itself is published as `_/img/logo-guide.svg`, and a browser that opens that file directly (for example with "Open image in new tab") treats it as a document, so use a logo without scripts or event handlers. The header has a dark background (`#151515`), so use a logo made for a dark background. The PDF title page shows the logo on a band of the same color.
+Your own logo is copied unchanged and shown as an image in the site header and on the PDF title page. It is never inserted as markup, so a script or event handler inside the SVG does not run there. The file itself is published as `_/img/logo-guide.svg`, and a browser that opens that file directly (for example with "Open image in new tab") treats it as a document, so use a logo without scripts or event handlers. The header has a dark background (`#151515`), so use a logo made for a dark background, or for the header background of your project theme. The PDF title page shows the logo on a band of the same color.
 
 ### Footer
 
@@ -71,9 +73,11 @@ Your own logo is copied unchanged and shown as an image in the site header and o
 
 The theme changes nothing else: links keep the bundle's blue (or `color`), admonitions, code blocks, and the table of contents keep their colors. `color` and the files in `ui/supplemental/` apply on top of it: `css/branding.css` and the theme stylesheet load before `css/extra.css`, and an own `ui/supplemental/css/theme-neutral.css` or `partials/head-styles.hbs` replaces the generated one (with a shadowing warning).
 
-### The Red Hat Demo Platform look
+The same look is available as the theme pack `neutral`, which becomes a project theme you can edit and update. `/guide:evolve --theme` moves `theme` and `color` into one; see [themes.md](themes.md#moving-from-brandingtheme-and-brandingcolor).
 
-To get the stock Demo Platform look back, remove the `branding` block (the guide then builds exactly as an unbranded guide). To keep your own logo but show the stock footer, set `theme: stock` (or leave `theme` out) and `footer: rhdp`.
+### The look of the pinned UI bundle
+
+To get the look of the pinned UI bundle back, remove the `branding` block (the guide then builds exactly as an unbranded guide). To keep your own logo but show the stock footer, set `theme: stock` (or leave `theme` out) and `footer: rhdp`.
 
 ## The overlay directory `ui/supplemental/`
 
@@ -109,11 +113,12 @@ Every Antora build (`make site`, `make site-internal`, `make check`, `make pdf`,
 | `img/favicon-guide.<ext>`, `partials/head-icons.hbs` | `favicon` |
 | `css/branding.css` | `color` |
 | `css/theme-neutral.css`, `partials/head-styles.hbs`, `font/*` | `theme: neutral` |
-| `partials/head-meta.hbs` | `color`, `favicon`, `theme: neutral`, or `ui/supplemental/css/extra.css` |
+| `theme/*` with `theme/guide-theme.css`, `partials/head-styles.hbs` when the theme sets a font | a project theme |
+| `partials/head-meta.hbs` | `color`, `favicon`, `theme: neutral`, a project theme, or `ui/supplemental/css/extra.css` |
 
 Everything lives in `build/`, which the guide's `.gitignore` excludes, so a build never changes the guide's git status. The UI bundle itself stays the pinned, unmodified RHDP showroom bundle v2.0.3. Branding works the same from a linked git worktree.
 
-Without a branding block and without `ui/supplemental/` (and outside a linked git worktree, which always gets a generated playbook), `playbook.py` prints the committed `site.yml` and writes nothing. Removing the block (and the overlay) returns the guide to the stock look with the next build.
+Without a branding block, a project theme, and `ui/supplemental/` (and outside a linked git worktree, which always gets a generated playbook), `playbook.py` prints the committed `site.yml` and writes nothing. Removing the block (and the overlay) returns the guide to the stock look with the next build.
 
 ## Validation
 
@@ -142,7 +147,7 @@ For a branded guide, the PDF title page (shareable and internal) starts with the
 
 ## Preview
 
-`make preview` also watches `ui/`, `branding/`, and the `logo` and `favicon` files named in `guide.yaml`, and rebuilds when any of them or the branding block changes. They are watched even before they exist, so creating `ui/supplemental/` or copying in a logo file while the preview runs also rebuilds. A branding problem fails the rebuild and keeps the last good site, like any other build error. Branding warnings (an overlay file that shadows a generated one) appear in the preview output after a successful build.
+`make preview` also watches `ui/`, `branding/`, `theme/`, and the `logo` and `favicon` files named in `guide.yaml`, and rebuilds when any of them or the branding block changes. They are watched even before they exist, so creating `ui/supplemental/` or copying in a logo file while the preview runs also rebuilds. A branding problem fails the rebuild and keeps the last good site, like any other build error. Branding warnings (an overlay file that shadows a generated one) appear in the preview output after a successful build.
 
 ## Checks that catch broken branding
 
@@ -154,7 +159,7 @@ With `theme: neutral`, `make check` also fails when a page with the header does 
 
 ### The bundle contract
 
-`guide/adapters/antora/branding/contract.yaml` (vendored as `tools/guide/branding/contract.yaml`) lists every part of the pinned bundle the branding relies on: the logo lookup by name, the alt-text helper, the footer partial, the layouts and partials that include the header, footer, and head partials, the head partials and their order, the whole stock `head-styles.hbs` (which the neutral theme replaces), the logo size and header color in `site.css`, the font family names in `site.css` and the navigation bar the red rule sits on, the stock logo, and every rule that uses the accent blue (plus the rules that must keep their stock color on top of it). Check a newer bundle against it before switching:
+`guide/adapters/antora/branding/contract.yaml` (vendored as `tools/guide/branding/contract.yaml`) lists every part of the pinned bundle the branding relies on: the logo lookup by name, the alt-text helper, the footer partial, the layouts and partials that include the header, footer, and head partials, the head partials and their order, the whole stock `head-styles.hbs` (which the neutral theme replaces), the logo size and header color in `site.css`, the font family names in `site.css` and the navigation bar the red rule sits on, the stock logo, and every rule that uses the accent blue (plus the rules that must keep their stock color on top of it), and every rule a project theme overrides (`theme:<selector>`). Check a newer bundle against it before switching:
 
 ```bash
 uv run tools/guide/branding.py contract --bundle ui-bundle.zip

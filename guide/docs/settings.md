@@ -69,6 +69,12 @@ Claude Code reads permissions for a session, and for the subagents it dispatches
 
 The guide project's own `.claude/settings*.json` apply only to sessions started in the guide project. When you run `/guide:create --dir <guide>` from another directory (for example a checkout of the sources, or of cc-guide itself), an allow entry in the guide project is not read, and the permission classifier denied `clear_canvas` and `import_scene` to a drawing subagent in exactly that setup. `scripts/deps.sh --dir <guide> --session-dir <session directory>` reports `excalidraw_allowed` and lists the files that hold the entry in `excalidraw_allowed_in`; the create skill offers to add `mcp__excalidraw` to the session directory's `.claude/settings.local.json`, and to the guide project's for future sessions started there. It merges into an existing file and never drops entries.
 
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `CC_GUIDE_THEME_CATALOG` | The theme catalog `/guide:create` and `/guide:evolve --theme` read in place of the central one: an `https` URL or a directory with `index.json` and the pack archives ([themes.md](themes.md)). Set it in the environment of the session, for example for a fork or for packs under test. Builds never read a catalog |
+
 ## Why not bypass all permissions
 
 Bypassing permissions (`--dangerously-skip-permissions` or the bypass mode) removes the last check in front of the outward actions a guide run can take: creating a remote repository, pushing, filing issues on upstream projects, and running commands against a cluster. The skills ask before each of these, but a permission prompt is an independent safeguard against a skill or subagent that misreads an instruction. An allowlist removes the prompts that slow a run down and keeps the ones that matter.

@@ -789,3 +789,18 @@ def test_intent_problems(change, problem):
     raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
     change(raw)
     assert theme.parse_intent(raw, PACKS / "both") == (None, [problem])
+
+
+# --- documentation (T033) ----------------------------------------------------------------------------
+
+
+def test_documented_theme_is_valid_and_complete(base):
+    docs = (REPO / "guide" / "docs" / "themes.md").read_text()
+    example = yaml.safe_load(docs.split("```yaml\n")[1].split("```")[0])
+    assert problems(example, base) == [] and set(example["colors"]) == OPTIONS["antora"]
+    table = docs.split("## Color options per format")[1].split("Validation rejects")[0]
+    for name in OPTIONS["antora"] | OPTIONS["mkdocs"] | OPTIONS["gfm"]:
+        row = next(line for line in table.splitlines() if line.startswith(f"| `{name}` |"))
+        cells = [cell.strip() for cell in row.split("|")[2:5]]
+        assert cells == ["yes" if name in OPTIONS[fmt] else "no" for fmt in FORMATS], name
+    assert all(f"`{key}`" in docs for key in theme.PDF_KEYS) and all(f"`{ext}`" in docs for ext in theme.ALLOWED)

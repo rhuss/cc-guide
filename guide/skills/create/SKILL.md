@@ -96,7 +96,7 @@ Ask with AskUserQuestion, at most four questions per call, recommended option fi
    - **Own logo** instead of the text logo: an SVG file made for a dark background (`logo`), with its alt text (`logo_alt`, required, because only the author knows what it shows).
    - **Footer**: a text with an optional `http` or `https` link instead of the empty footer.
    - **Favicon**: an `.ico`, `.png`, or `.svg` file for the browser tab.
-   Do not offer the Red Hat Demo Platform look; an author who asks for it finds the steps in `$PLUGIN/docs/branding.md`. The accent color (`color`) and the overlay directory `ui/supplemental/` are not part of the intake either; they are later edits described there (FR-021 to FR-023). `color` works only without a project theme.
+   Do not offer the Red Hat Demo Platform look (its logo and footer; the theme pack `base` keeps only the colors and fonts of the pinned UI bundle); an author who asks for it finds the steps in `$PLUGIN/docs/branding.md`. The accent color (`color`) and the overlay directory `ui/supplemental/` are not part of the intake either; they are later edits described there (FR-021 to FR-023). `color` works only without a project theme.
 6. **Sections and voices**: default sections Overview (`concepts`), one per persona (`technical`), Reference (`reference`). With cc-prose present, offer its voice profiles by name instead of the built-in styles.
 7. **Rigor**: `standard` (recommended; per-page reviews), `fast` (final review only, about half the review dispatches), `strict` (adds the claim ledger; slower).
 8. **Internal part**: whether the guide has internal pages (default no). When yes: the confidential terms (for example customer names) and patterns (for example the ticket key format `\b[A-Z]{2,}-\d+\b`).
