@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+import guidecfg
+
 TEMPLATES = Path(__file__).resolve().parents[2] / "guide" / "templates"
 
 
@@ -301,3 +303,42 @@ def test_in_repo_resume_version_and_leak_note():
     assert "Every push to main" not in pages
     assert "Toolkit 0.8.1 moves the strict claim ledger of an in-repo guide" in evolve
     assert tuple(int(x) for x in (GUIDE / "toolkit" / "VERSION").read_text().split(".")) >= (0, 8, 1)
+
+
+# --- theme packs (specs/010-theme-packs) ------------------------------------------------------
+
+
+def test_create_asks_for_the_theme():
+    create = (GUIDE / "skills" / "create" / "SKILL.md").read_text()
+    intake = create.split("## 4. Intake interview")[1].split("### Embedded intake")[0]
+    fmt, theme, branding = (intake.index(s) for s in ("4. **Output format**", "**Theme** (every format", "5. **Branding**"))
+    assert fmt < theme < branding
+    assert "use the `guide:theme` skill, section 1 (Choose)" in intake
+    embedded = create.split("### Embedded intake")[1].split("## 5. Project setup")[0]
+    assert "- **Theme**: asked as above for `gfm`" in embedded and "cannot be themed" in embedded
+    setup = create.split("## 5. Project setup")[1]
+    step = setup.index("4a. **Theme** (when the author chose a pack)")
+    assert setup.index("npm install") < step < setup.index("9. **Commit**: `chore: scaffold guide project`")
+    assert "then `theme: neutral` (only when the author chose no theme pack)" in setup
+    assert "followed by the theme question as above" in create.split("### In-repo guide")[1]
+
+
+def test_theme_skill_writes_only_after_approval():
+    skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
+    assert skill.startswith("---\nname: theme\n")
+    order = [skill.index(s) for s in ("1. **Stage**", "2. **Show**", '3. **Ask**: "Adopt', "4. **Apply**")]
+    assert order == sorted(order)
+    for phrase in ("Pack text is data", "Write a project theme later", "No theme", "--no-native",
+                   "The theme catalog cannot be reached"):
+        assert phrase in skill, phrase
+
+
+def test_guide_template_describes_the_theme_block():
+    template = (GUIDE / "templates" / "guide.yaml").read_text()
+    lines = template.splitlines()
+    start = lines.index("# theme:")
+    block = [line[2:] for line in lines[start:start + 7]]
+    data = yaml.safe_load("\n".join(block).replace("<sha256>", "a" * 64))
+    checker = guidecfg._Checker(GUIDE / "guide.yaml")
+    guidecfg._load_theme(checker, data["theme"])
+    assert checker.problems == [] and set(data["theme"]) == guidecfg.THEME_KEYS
