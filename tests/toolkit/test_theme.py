@@ -663,3 +663,52 @@ def test_pdf_info_written_at_the_same_time_stays_complete(tmp_path):
         paths = list(pool.map(lambda _: json.loads(theme.write_pdf_info(root, t).read_text()), range(40)))
     assert all(p == json.loads(expected) for p in paths)
     assert [p.name for p in (root / "build" / "theme").iterdir()] == ["theme.json"]
+
+
+# --- gfm (T013) --------------------------------------------------------------------------------
+
+PAGE = '<head>\n  <link rel="stylesheet" href="%s_assets/page.css" />\n</head><p>x</p>\n'
+
+
+def rendered(root: Path) -> Path:
+    """What pandoc/render.sh leaves in its output directory."""
+    out = root / "build" / "site"
+    (out / "_assets").mkdir(parents=True)
+    (out / "user").mkdir()
+    (out / "_assets" / "page.css").write_text("body { color: red; }\n")
+    (out / "index.html").write_text(PAGE % "")
+    (out / "user" / "a.html").write_text(PAGE % "../")
+    return out
+
+
+def test_apply_gfm(tmp_path):
+    root = make_guide(tmp_path, "gfm")
+    out = rendered(root)
+    assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 0
+    css = (out / "_assets" / "page.css").read_text()
+    assert css.startswith("body { color: red; }\n" + theme.GFM_MARK) and css.count(theme.GFM_MARK) == 1
+    assert 'url("theme/fonts/Karla-VF.woff2")' in css
+    assert "@media screen { a { color: #b4325a; } }" in css and "@media screen { pre { background: #eef0f6; } }" in css
+    assert (out / "_assets" / "theme" / "fonts" / "Karla-VF.woff2").is_file()
+    assert (root / "build" / "theme" / "theme.json").is_file()
+    assert '<link rel="stylesheet" href="_assets/theme/extra.css" />' in (out / "index.html").read_text()
+    assert '<link rel="stylesheet" href="../_assets/theme/extra.css" />' in (out / "user" / "a.html").read_text()
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 0
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_apply_gfm_with_an_empty_theme_changes_nothing(tmp_path):
+    root = make_guide(tmp_path, "gfm", colors={}, fonts={}, stylesheets=[], pdf={})
+    out = rendered(root)
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 0
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_apply_gfm_refuses_an_invalid_theme(tmp_path, capsys):
+    root = make_guide(tmp_path, "gfm", colors={"header_background": "#112233"})
+    out = rendered(root)
+    assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 1
+    assert "not a theme option of the gfm adapter" in capsys.readouterr().err
+    assert (out / "_assets" / "page.css").read_text() == "body { color: red; }\n"

@@ -946,7 +946,7 @@ def project_theme_css(theme: project_theme.Theme, adapter: project_theme.Adapter
                 shown = project_theme.mix(value, current(other), share)
             rules.append((entry.get("media", "screen"), entry["selector"], entry["property"], shown))
     accent = colors.get("accent")
-    hover = colors.get("accent_hover") or (hover_shade(accent) if accent else None)
+    hover = colors.get("accent_hover") or (project_theme.hover_shade(accent, theme.scheme) if accent else None)
     for key, value in (("accent_selectors", accent), ("accent_hover_selectors", hover)):
         if value:
             rules += [("screen", e["selector"], e["property"], value) for e in contract.get(key) or []]

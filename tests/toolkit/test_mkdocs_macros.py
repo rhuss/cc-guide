@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,91 @@ def test_branding_block_stops_the_mkdocs_build(render_fixture_guide):
     (root / "guide.yaml").write_text(yaml.safe_dump(data, sort_keys=False))
     with pytest.raises(ValueError, match="guide.yaml:branding.logo_text: not supported by the mkdocs adapter"):
         mkdocs_macros.define_env(FakeEnv(root))
+
+
+# --- project themes (specs/010-theme-packs) --------------------------------------------------
+
+THEMES = Path(__file__).resolve().parents[1] / "fixtures" / "themes" / "plain"
+
+
+def themed_env(root: Path, theme_config: dict | None = None, **changes) -> FakeEnv:
+    """define_env on a MkDocs guide with the plain theme (top-level keys replaced by changes)."""
+    guide = yaml.safe_load((root / "guide.yaml").read_text())
+    guide["format"] = "mkdocs"
+    (root / "guide.yaml").write_text(yaml.safe_dump(guide))
+    if not (root / "theme").exists():
+        shutil.copytree(THEMES / "shared", root / "theme")
+    raw = yaml.safe_load((THEMES / "mkdocs" / "theme.yaml").read_text())
+    raw.update(changes)
+    (root / "theme" / "theme.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    env = FakeEnv(root)
+    env.conf = {"theme": theme_config or {}, "extra_css": ["assets/own.css"], "site_dir": str(root / "build" / "site")}
+    mkdocs_macros.define_env(env)
+    return env
+
+
+def stylesheet(env: FakeEnv) -> str:
+    mkdocs_macros.on_post_build(env)
+    return (Path(env.conf["site_dir"]) / "assets" / "theme" / "guide-theme.css").read_text()
+
+
+def test_theme_with_two_schemes(render_fixture_guide):
+    env = themed_env(render_fixture_guide)
+    light, dark = env.conf["theme"]["palette"]
+    assert (light["scheme"], light["primary"], light["accent"]) == ("default", "custom", "custom")
+    assert light["toggle"]["icon"] == "material/weather-night" and dark["toggle"]["icon"] == "material/weather-sunny"
+    assert dark["scheme"] == "slate" and env.conf["theme"]["font"] is False
+    assert env.conf["extra_css"] == ["assets/theme/guide-theme.css", "assets/theme/extra.css", "assets/own.css"]
+    css = stylesheet(env)
+    assert '[data-md-color-scheme="default"] { --md-primary-fg-color: #1f2a44;' in css
+    assert '[data-md-color-scheme="slate"] { --md-primary-fg-color: #101627;' in css
+    assert '--md-text-font-family: "Karla"' in css and "inset 0 -4px 0 #d9a441" in css
+    site = Path(env.conf["site_dir"]) / "assets" / "theme"
+    assert (site / "fonts" / "Karla-OFL.txt").is_file() and not (site / "theme.yaml").exists()
+    assert (render_fixture_guide / "build" / "theme" / "theme.json").is_file()
+
+
+def test_theme_with_a_dark_default_scheme(render_fixture_guide):
+    env = themed_env(render_fixture_guide, scheme="dark", colors={"accent": "#f08cab", "page_background": "#111111"},
+                     alternate={})
+    assert env.conf["theme"]["palette"] == [{"scheme": "slate", "primary": "custom", "accent": "custom"}]
+    css = stylesheet(env)
+    assert '"default"' not in css
+    assert "a:hover, [data-md-color-scheme=\"slate\"] .md-typeset a:focus { color: #ffafd6; }" in css   # shade 1.25
+
+
+def test_theme_without_fonts_keeps_the_font_setting(render_fixture_guide):
+    env = themed_env(render_fixture_guide, {"font": {"text": "Lato"}}, fonts={}, pdf={}, alternate={})
+    assert env.conf["theme"]["font"] == {"text": "Lato"} and len(env.conf["theme"]["palette"]) == 1
+    css = stylesheet(env)
+    assert "font-family" not in css and "@media print" not in css
+
+
+def test_theme_with_fonts_only_keeps_the_palette_and_the_print_font(render_fixture_guide):
+    env = themed_env(render_fixture_guide, {"palette": {"primary": "red"}, "font": {"text": "Lato"}}, colors={},
+                     alternate={}, stylesheets=[])
+    assert env.conf["theme"] == {"palette": {"primary": "red"}, "font": False}
+    assert '@media print { :root { --md-text-font: "Lato"; --md-code-font: "Roboto Mono"; } }' in stylesheet(env)
+
+
+def test_theme_that_sets_nothing_changes_nothing(render_fixture_guide):
+    env = themed_env(render_fixture_guide, colors={}, alternate={}, fonts={}, stylesheets=[], pdf={}, scheme="dark")
+    assert env.conf["theme"] == {} and env.conf["extra_css"] == ["assets/own.css"]
+    mkdocs_macros.on_post_build(env)
+    assert not (Path(env.conf["site_dir"]) / "assets").exists()
+
+
+def test_replaced_mkdocs_settings_are_a_warning_on_stderr(render_fixture_guide, capsys):
+    (render_fixture_guide / "mkdocs.yml").write_text("theme: {name: material, palette: {primary: red}}\n")
+    themed_env(render_fixture_guide)
+    assert capsys.readouterr().err == "mkdocs.yml:theme.palette: warning: replaced by the project theme\n"
+
+
+def test_invalid_theme_stops_the_build(render_fixture_guide):
+    with pytest.raises(ValueError, match="theme/theme.yaml:colors.accent: must be a #rrggbb color"):
+        themed_env(render_fixture_guide, colors={"accent": "red"})
+
+
+def test_no_theme_needs_no_configuration(env):
+    mkdocs_macros.on_post_build(env)        # the stub has no conf: nothing touches it
+    assert not (Path(env.project_dir) / "build").exists()
