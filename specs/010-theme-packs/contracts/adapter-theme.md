@@ -33,6 +33,8 @@ PDF values map the same way for every adapter: `band_background` from `header_ba
 
 A backend without `alternate` uses the intent's default scheme. An intent with one scheme gives MkDocs one scheme and no toggle.
 
+When a color is a gap, an option that is only a shade of the same role (`accent_hover`) is left unset with it and is no gap of its own: it then follows the color that fills the gap.
+
 **Variant states**: *native* (the pack ships `variants/<backend>/` with the adapter's current contract), *mapped* (the mapping has no gap), *drafted* (it has at least one).
 
 For Antora, each option also has entries in `branding/contract.yaml` under `theme_selectors` (`selector`, `property`, `value`), checked against the bundle by `branding.py contract`.

@@ -12,13 +12,13 @@
 
 | Call | Effect |
 |---|---|
-| `list --format F [--json]` | built-in packs, declared packs, other packs, each with its state; exit 0 also when the catalog is unreachable, with `catalog unreachable: <reason>` on stderr |
+| `list --format F [--json] [--previews DIR]` | built-in packs, declared packs, other packs, each with its state; `--previews` writes the preview images of the declared packs to `DIR`; exit 0 also when the catalog is unreachable, with `catalog unreachable: <reason>` on stderr |
 | `stage --root GUIDE --pack NAME --out DIR [--no-native]` | writes the proposal to `DIR` (outside the guide), prints state and gaps; `--no-native` skips a native variant with another contract |
-| `fill --stage DIR OPTION=VALUE...` | sets gap options in the staged theme (`accent=#...`, `alternate.accent=#...`); refuses options that are no gaps |
+| `fill --stage DIR OPTION=VALUE...` | sets gap options in the staged theme (`accent=#...`, `alternate.accent=#...`), again as often as needed; refuses options that were no gaps. `accent` and `header_text` also set `pdf.accent` (when readable on white) and `pdf.band_text` |
 | `diff --stage DIR` | per file: added, changed, removed, and whether the author changed it since adoption, with a text diff |
-| `apply --stage DIR [--keep PATH]... [--take PATH]...` | writes `theme/` and the `theme` block; every author-changed file needs `--keep` or `--take PATH`, otherwise exit 1 names them; a merged theme that fails validation is refused |
+| `apply --stage DIR [--keep PATH]... [--take PATH]...` | writes `theme/` and the `theme` block; every author-changed file needs `--keep` or `--take PATH`, otherwise exit 1 names them; a merged theme that fails validation is refused, and so is a stage whose files were edited by hand |
 | `status --root GUIDE` | `none`, `hand-written`, `current`, `update <name> <old> <new>`, or `unknown <name> <reason>` (catalog unreachable, or the pack is no longer in it) |
-| `migrate --root GUIDE --out DIR` | stages `base` or `neutral` plus the accent, and the removal of `branding.theme` and `branding.color` |
+| `migrate --root GUIDE --out DIR` | stages `base` or `neutral` plus the accent, and the removal of `branding.theme` and `branding.color`; a guide that already has a project theme keeps it. The recorded checksums are the pack's own, so the accent counts as changed by the author. `stage` refuses a guide that still has one of the two settings |
 | `check DIR [--build]` | the pack check |
 | `index DIR --out DIR` | checks every pack in `DIR` and writes the catalog files |
 

@@ -62,7 +62,7 @@ DESCRIPTION_MAX = 120
 MAX_BYTES = 20_000_000                          # a pack, packed and unpacked
 CATALOG_ENV = "CC_GUIDE_THEME_CATALOG"
 CATALOG_URL = "https://github.com/rhuss/cc-guide-themes/releases/latest/download"
-OPEN_SECONDS, READ_SECONDS = 5, 30              # until a catalog answers, and in total
+OPEN_SECONDS, READ_SECONDS = 4.5, 30            # until a catalog answers (5 s with the start of uv), and in total
 
 
 class PackError(Exception):

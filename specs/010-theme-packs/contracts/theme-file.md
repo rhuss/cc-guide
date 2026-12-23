@@ -67,6 +67,8 @@ Problems print as `<location>: <message>` and fail `guidecfg.py validate`, `make
 | gfm without the hook | `pandoc/render.sh: does not apply the project theme; run /guide:evolve --theme` |
 | `guide.yaml` `theme` block without `theme/theme.yaml` | `guide.yaml:theme: theme/theme.yaml not found` |
 
+Values the table does not list are reported in the same form, for example `must be one integer or [first, last], 1 to 1000 (got bold)` or `cannot be read as SVG (<reason>)`.
+
 Warnings print as `<location>: warning: <message>` and never fail:
 
 - contrast below 4.5:1 for text on page background, header text on header background, and accent on page background, per scheme: `contrast <r>:1 of <a> on <b> is below 4.5:1`. Unset values use the adapter's `default`.
@@ -80,6 +82,8 @@ Warnings print as `<location>: warning: <message>` and never fail:
 | antora | `_/theme/guide-theme.css`, linked after `css/site.css`, before `css/extra.css` | `_/theme/` | `partials/head-styles.hbs` without Google Fonts when the theme sets a font; `img/logo-guide.svg` in the heading font and header text color |
 | mkdocs | `assets/theme/guide-theme.css`, first in `extra_css` | `assets/theme/` | `theme.palette` with `primary: custom`, `accent: custom`, a toggle when `alternate` is set; `theme.font: false` when the theme sets a font |
 | gfm | appended to `_assets/page.css` | `_assets/theme/` | none |
+
+The files in `stylesheets` are linked after the generated rules, in their order (gfm: in every page, after `page.css`). Colors apply on screen only, so the backend's print rules and the PDF keep dark text on white. An `accent` without `accent_hover` gives links a hover shade of it (0.75, on a dark scheme 1.25).
 
 All adapters write `build/theme/theme.json` for the PDF printer. A theme that sets nothing (the `base` pack) generates no stylesheet and changes no page.
 

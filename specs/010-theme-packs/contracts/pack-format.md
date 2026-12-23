@@ -17,7 +17,7 @@ A variant refers to shared fonts as `fonts/<file>`; adoption copies `variants/<b
 ```yaml
 # pack.yaml
 schema: 1
-name: ember                      # [a-z0-9-], 2 to 40 characters, equal to the directory name
+name: ember                      # [a-z0-9-], not starting with -, 2 to 40 characters, equal to the directory name
 title: Ember
 description: Warm dark header with a coral accent.   # one line, at most 120 characters
 version: 1.2.0                   # MAJOR.MINOR.PATCH
@@ -53,6 +53,7 @@ Exit 0 and one line per backend (`<backend>: native|mapped|drafted (missing: ...
 - a missing or malformed manifest or intent field, or a name that differs from the directory;
 - a missing preview image;
 - everything the theme validation rejects (file types, links, licenses, CSS and SVG references), applied to the whole pack;
+- a file below `variants/` that belongs to no backend declared native;
 - `variant: native` without `variants/<backend>/theme.yaml`, `variant: mapped` with a gap, and `variant: drafted` without a gap;
 - a `contract` that differs from the adapter's;
 - with `--build`: a native or mapped variant that does not build in the sample guide of its backend.
@@ -72,4 +73,4 @@ It never calls a model. Drafted backends are reported, not built.
 }]}
 ```
 
-`files` lists every file of the archive; a missing, extra, or different file makes adoption refuse the pack. Archives are written with sorted entries and fixed timestamps, so the same pack gives the same bytes. The names `base` and `neutral` are reserved: `index` refuses them, and a catalog entry with such a name is ignored.
+`files` lists every file of the archive; a missing, extra, or different file makes adoption refuse the pack. Adoption does not run the whole pack check: a pack may name backends or contracts the plugin does not have. Archives are written with sorted entries and fixed timestamps, so the same pack gives the same bytes. The names `base` and `neutral` are reserved: `index` refuses them, and a catalog entry with such a name is ignored.
