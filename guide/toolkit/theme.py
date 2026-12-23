@@ -31,8 +31,10 @@ import math
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -984,6 +986,97 @@ def _glyphs_with_uv(root: Path) -> Pairs:
     if proc.returncode not in (0, 1) or (proc.returncode == 1 and not proc.stdout.strip()):
         return [(THEME_FILE, f"cannot check the fonts ({_got(proc.stderr)})")]
     return [(loc, msg) for loc, _, msg in (line.partition(": ") for line in proc.stdout.splitlines()) if msg]
+
+
+# --- output shared by the adapters ------------------------------------------------------------
+
+# What a font role falls back to. Never a Red Hat font: a theme that sets a font replaces
+# the backend's fonts (research R7).
+GENERIC = {"heading": 'system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif',
+           "body": 'system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif',
+           "code": "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"}
+PDF_INFO = "build/theme/theme.json"
+
+
+def font_stack(theme: Theme, role: str) -> str:
+    """The CSS font-family value of a role: its font, for headings else the body font, then
+    generic system fonts."""
+    font = theme.fonts.get(role) or (theme.fonts.get("body") if role == "heading" else None)
+    return f'"{font.family}", {GENERIC[role]}' if font else GENERIC[role]
+
+
+def _faces(theme: Theme) -> list[tuple[str, Face]]:
+    """(family, face) of every font file, each once (roles may share a font)."""
+    out: list[tuple[str, Face]] = []
+    for role in ROLES:
+        font = theme.fonts.get(role)
+        for face in font.files if font else []:
+            if (font.family, face) not in out:
+                out.append((font.family, face))
+    return out
+
+
+def font_face_css(theme: Theme, prefix: str = "") -> str:
+    """The @font-face rules of a theme; prefix is the path from the stylesheet to the theme
+    files ("" for guide-theme.css, which sits among them)."""
+    lines = []
+    for family, face in _faces(theme):
+        lo, hi = face.weight
+        weight = str(lo) if lo == hi else f"{lo} {hi}"
+        kind = FONT_FORMATS[PurePosixPath(face.file).suffix.lower()]
+        lines.append(f'@font-face {{ font-family: "{family}"; src: url("{prefix}{face.file}") format("{kind}"); '
+                     f"font-weight: {weight}; font-style: {face.style}; font-display: swap; }}\n")
+    return "".join(lines)
+
+
+def published_files(base: Path) -> list[str]:
+    """The files of a theme directory that belong into the built site: all but the data
+    files (licenses travel with their fonts)."""
+    return [rel for rel in _walk(Path(base))[0]
+            if PurePosixPath(rel).suffix.lower() in ALLOWED and PurePosixPath(rel).suffix.lower() not in DATA]
+
+
+def copy_files(root: Path, dest: Path) -> None:
+    """Copy the published theme files of a guide to dest, keeping their relative paths."""
+    base = Path(root) / THEME_DIR
+    for rel in published_files(base):
+        target = Path(dest) / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(base / rel, target)
+
+
+def pdf_info(root: Path, theme: Theme) -> dict:
+    """The resolved PDF values; None for a value the PDF printer leaves as it is."""
+    base = Path(root).resolve() / THEME_DIR
+
+    def rule(value: Any) -> dict | None:
+        return {"color": value.color, "width": value.width} if isinstance(value, Rule) else None
+
+    fonts = {}
+    for key, role in PDF_FONTS.items():
+        font = theme.fonts.get(theme.pdf.get(key, ""))
+        fonts[role] = {"family": font.family,
+                       "faces": [{"file": str(base / f.file), "weight": list(f.weight), "style": f.style}
+                                 for f in font.files]} if font else None
+    return {"band": {"background": theme.pdf.get("band_background") or theme.colors.get("header_background"),
+                     "text": theme.pdf.get("band_text"), "rule": rule(theme.pdf.get("band_rule"))},
+            "accent": theme.pdf.get("accent"), "fonts": fonts}
+
+
+def write_pdf_info(root: Path, theme: Theme) -> Path:
+    """Write build/theme/theme.json for tools/guide/print-pdf.mjs. The file is renamed into
+    place, so a build that runs at the same time never reads half of it."""
+    path = Path(root).resolve() / PDF_INFO
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".theme-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(json.dumps(pdf_info(root, theme), indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
 
 
 # --- CLI ------------------------------------------------------------------------------------

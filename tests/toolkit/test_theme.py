@@ -1,6 +1,8 @@
 """Project themes (specs/010-theme-packs): adapter blocks, parsing, file scans, output, mapping."""
+import json
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -581,3 +583,83 @@ def test_cli_validate_prints_warnings_and_passes(tmp_path, capsys):
     root = make_guide(tmp_path, colors={"text": "#777777"})
     assert theme.main(["validate", "--root", str(root)]) == 0
     assert "theme/theme.yaml:colors.text: warning: contrast 4.4:1" in capsys.readouterr().out
+
+
+# --- shared output (research R5, R7, R10) ------------------------------------------------------
+
+
+def themed(tmp_path, fmt="antora", **changes) -> tuple[Path, theme.Theme]:
+    root = make_guide(tmp_path, fmt, **changes)
+    return root, theme.load(root)
+
+
+def test_font_stacks(tmp_path):
+    _, both = themed(tmp_path)
+    assert theme.font_stack(both, "heading").startswith('"Space Grotesk", ')
+    assert theme.font_stack(both, "body").startswith('"Karla", ')
+    assert theme.font_stack(both, "code").endswith("monospace")
+
+
+@pytest.mark.parametrize("fonts,heading,body", [
+    ({"heading": font()}, '"Karla"', "system-ui"), ({"body": font()}, '"Karla"', '"Karla"'), ({}, "system-ui", "system-ui"),
+])
+def test_font_stack_fallbacks(fonts, heading, body, tmp_path):
+    _, t = themed(tmp_path, fonts=fonts, pdf={})
+    assert theme.font_stack(t, "heading").startswith(heading) and theme.font_stack(t, "body").startswith(body)
+    assert theme.font_stack(t, "code").startswith("ui-monospace")
+    assert not any("Red Hat" in theme.font_stack(t, role) for role in theme.ROLES)
+
+
+def test_font_faces_once_with_the_format_of_the_file(tmp_path):
+    root = make_guide(tmp_path)
+    fonts = root / "theme" / "fonts"
+    kinds = {"a.woff2": "woff2", "b.woff": "woff", "c.ttf": "truetype", "d.OTF": "opentype"}
+    for name in kinds:
+        (fonts / name).write_bytes(b"x")
+    files = [{"file": f"fonts/{name}", "weight": 400} for name in kinds]
+    raw = data(fonts={"body": font(files=files), "code": font(files=files)}, pdf={})
+    parsed, _ = theme.parse(raw, adapter("antora"), root / "theme")
+    css = theme.font_face_css(parsed)
+    assert css.count("@font-face") == 4
+    for name, kind in kinds.items():
+        assert f'url("fonts/{name}") format("{kind}"); font-weight: 400; font-style: normal' in css
+    assert 'url("theme/fonts/a.woff2")' in theme.font_face_css(parsed, "theme/")
+
+
+def test_copied_files(tmp_path):
+    root = make_guide(tmp_path)
+    (root / "theme" / "data.json").write_text("{}")
+    theme.copy_files(root, tmp_path / "out")
+    out = sorted(p.relative_to(tmp_path / "out").as_posix() for p in (tmp_path / "out").rglob("*") if p.is_file())
+    assert out == ["extra.css", "fonts/Karla-OFL.txt", "fonts/Karla-VF.woff2", "fonts/SpaceGrotesk-OFL.txt",
+                   "fonts/SpaceGrotesk-VF.woff2", "img/dots.svg"]
+    assert out == theme.published_files(root / "theme")
+
+
+def test_pdf_info(tmp_path):
+    root, t = themed(tmp_path)
+    path = theme.write_pdf_info(root, t)
+    assert path == (root / "build" / "theme" / "theme.json").resolve()
+    info = json.loads(path.read_text())
+    assert info["band"] == {"background": "#1f2a44", "text": "#f4f6fb", "rule": {"color": "#d9a441", "width": 4}}
+    assert info["accent"] == "#b4325a"
+    file = str((root / "theme" / "fonts" / "Karla-VF.woff2").resolve())
+    assert info["fonts"]["body"] == {"family": "Karla",
+                                     "faces": [{"file": file, "weight": [200, 800], "style": "normal"}]}
+    first = path.read_bytes()
+    assert theme.write_pdf_info(root, t).read_bytes() == first
+
+
+def test_pdf_band_defaults_to_the_header_background(tmp_path):
+    root, t = themed(tmp_path, pdf={})
+    assert theme.pdf_info(root, t) == {"band": {"background": "#1f2a44", "text": None, "rule": None}, "accent": None,
+                                       "fonts": {"heading": None, "body": None, "code": None}}
+
+
+def test_pdf_info_written_at_the_same_time_stays_complete(tmp_path):
+    root, t = themed(tmp_path)
+    expected = theme.write_pdf_info(root, t).read_text()
+    with ThreadPoolExecutor(4) as pool:
+        paths = list(pool.map(lambda _: json.loads(theme.write_pdf_info(root, t).read_text()), range(40)))
+    assert all(p == json.loads(expected) for p in paths)
+    assert [p.name for p in (root / "build" / "theme").iterdir()] == ["theme.json"]
