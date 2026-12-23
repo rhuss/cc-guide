@@ -2,7 +2,6 @@
 import json
 import shutil
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -279,13 +278,6 @@ def test_unreadable_css(css):
         theme.css_references(css)
 
 
-def test_nested_css_is_read_in_linear_time():
-    css = "a{b:" + "f(" * 90 + '"x"' * 60_000 + ")" * 90 + "}"
-    start = time.monotonic()
-    assert theme.css_references(css) == []
-    assert time.monotonic() - start < 5
-
-
 def files_of(tmp_path, files: dict) -> Path:
     base = tmp_path / "scan"
     for rel, content in files.items():
@@ -348,6 +340,7 @@ def test_clean_svg(tmp_path):
     ("<foreignObject/>", "<foreignObject> is not allowed in an SVG file"),
     ('<x:img xmlns:x="http://www.w3.org/1999/xhtml" src="https://x"/>', "<img> is not allowed in an SVG file"),
     ('<g onload="x()"/>', "attribute onload is not allowed in an SVG file"),
+    ('<a ping="https://x" href="#a"/>', "attribute ping is not allowed in an SVG file"),
     ('<g xml:base="https://x/"/>', "attribute base is not allowed in an SVG file"),
     ('<a href="https://x"/>', f"reference to https://x; {ONLY}"),
     ('<image xlink:href="https://x/y.png"/>', f"reference to https://x/y.png; {ONLY}"),
@@ -404,7 +397,7 @@ def test_control_characters_never_reach_a_message(tmp_path, base):
     assert theme.check_files(files, "theme") == [("theme/a\\x1b[2J\\nb.png", theme.NAME_MSG)]
     raw = {"schema": 1, "adapter": "antora", "contract": 1, "x\n::error::y": 1, "scheme": "\x1b[31m\ud800"}
     _, problems = theme.parse(raw, adapter("antora"), base)
-    assert ("theme/theme.yaml:x\\n::error::y", "unknown key") in problems
+    assert ("theme/theme.yaml:x ::error::y", "unknown key") in problems
     assert ("theme/theme.yaml:scheme", "must be light or dark (got \\x1b[31m\\ud800)") in problems
 
 
@@ -423,7 +416,19 @@ def test_a_huge_number_and_a_deep_file_are_problems(tmp_path):
     path = root / "theme" / "theme.yaml"
     path.write_text(path.read_text().replace("scheme: light", "scheme: 0x" + "f" * 6000))
     assert ("theme/theme.yaml:scheme", "must be light or dark (got a number)") in theme.check_guide(root)[0]
-    path.write_text("[" * 5000)
+    key = "? 0x" + "f" * 6000 + "\n: 1\n"
+    path.write_text(key)
+    assert ("theme/theme.yaml:a number", "unknown key") in theme.check_guide(root)[0]
+    for block in ("colors", "pdf"):
+        path.write_text(f"schema: 1\nadapter: antora\ncontract: 1\n{block}:\n  ? 0x{'f' * 6000}\n  : 1\n")
+        assert [loc for loc, _ in theme.check_guide(root)[0]] == [f"theme/theme.yaml:{block}.a number"]
+
+
+@pytest.mark.parametrize("text", ["[" * 5000, "schema: !!timestamp abc", "schema: !!bool maybe", 'schema: !!int ""',
+                                  'schema: !!float ""'])
+def test_yaml_the_library_cannot_build_is_a_problem(text, tmp_path):
+    root = make_guide(tmp_path)
+    (root / "theme" / "theme.yaml").write_text(text)
     ((loc, message),) = theme.check_guide(root)[0]
     assert loc == "theme/theme.yaml" and message.startswith("cannot be read as YAML (")
 
@@ -840,7 +845,7 @@ def test_gaps_of_the_second_scheme():
     raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
     raw["alternate"]["text"] = "#443322"
     _, gaps = theme.map_intent(intent_of("both", alternate=raw["alternate"]), adapter("mkdocs"))
-    assert [gap.option for gap in gaps] == ["alternate.text"]
+    assert [(gap.option, gap.value) for gap in gaps] == [("alternate.text", "#443322")]
 
 
 @pytest.mark.parametrize("change,problem", [

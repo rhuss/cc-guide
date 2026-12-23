@@ -35,6 +35,7 @@ import posixpath
 import re
 import reprlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -194,6 +195,17 @@ def _got(value: Any) -> str:
     return text if len(text) <= 120 else text[:117] + "..."
 
 
+def load_yaml(text: str) -> Any:
+    """The data of an untrusted YAML text. Every failure is a yaml.YAMLError: the library
+    itself raises many others, for example for `!!timestamp abc` or thousands of brackets."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise
+    except (ValueError, RecursionError, AttributeError, LookupError, TypeError) as err:
+        raise yaml.YAMLError(f"a value cannot be read: {type(err).__name__}") from err
+
+
 class _Parser:
     """Collects the problems of one theme or intent file; where is the file's location in
     messages. Without base (an intent from a catalog index) no file is looked up."""
@@ -215,7 +227,7 @@ class _Parser:
         if known is not None:
             for name in value:
                 if name not in known:
-                    self.add(f"{key}.{name}" if key else str(name), "unknown key")
+                    self.add(f"{key}.{_got(name)}" if key else _got(name), "unknown key")
         return value
 
     def color(self, value: Any, key: str) -> str | None:
@@ -264,7 +276,7 @@ class _Parser:
         out: dict[str, Any] = {}
         for name, raw in self.mapping(value, key).items():
             option = adapter.colors.get(name) if isinstance(name, str) else None
-            loc = f"{key}.{name}"
+            loc = f"{key}.{_got(name)}"
             if option is None:
                 self.add(loc, f"not a theme option of the {adapter.format} adapter")
                 continue
@@ -323,7 +335,7 @@ class _Parser:
     def pdf(self, value: Any, roles: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, raw in self.mapping(value, "pdf", PDF_KEYS).items():
-            loc = f"pdf.{name}"
+            loc = f"pdf.{_got(name)}"
             if name in PDF_COLORS:
                 parsed = self.color(raw, loc)
             elif name == PDF_RULE:
@@ -733,7 +745,7 @@ def svg_problems(path: Path, base: Path) -> list[str]:
             out += _css_problems("".join(element.itertext()), holder, base, svg=True)
         for raw, value in element.attrib.items():
             attr = _local(raw)[1]
-            if attr.lower().startswith("on") or attr == "base":
+            if attr.lower().startswith("on") or attr.lower() in ("base", "ping"):
                 out.append(f"attribute {attr} is not allowed in an SVG file")
             elif attr.lower() == "href":
                 target = value.strip()
@@ -890,8 +902,8 @@ def guide_adapter(root: Path, fmt: str) -> AdapterTheme | None:
 def _load(root: Path, adapter: AdapterTheme) -> tuple[Theme | None, Pairs]:
     base = Path(root) / THEME_DIR
     try:
-        data = yaml.safe_load((base / "theme.yaml").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError, yaml.YAMLError) as err:
+        data = load_yaml((base / "theme.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as err:
         return None, [(THEME_FILE, f"cannot be read as YAML ({_got(err)})")]
     return parse(data, adapter, base)
 
@@ -1118,7 +1130,7 @@ def map_intent(intent: dict, adapter: AdapterTheme) -> tuple[Theme, list[Gap]]:
     alternate: dict[str, Any] = {}
     if adapter.alternate and intent["alternate"]:
         alternate, more = _map_colors(intent["alternate"], "dark" if scheme == "light" else "light", adapter)
-        gaps += [Gap(f"alternate.{gap.option}", gap.reason) for gap in more]
+        gaps += [Gap(f"alternate.{gap.option}", gap.reason, gap.value) for gap in more]
     roles = intent["colors"]
     pdf: dict[str, Any] = {"band_background": roles["header_background"], "band_text": roles["header_text"],
                            "band_rule": roles["rule"]}
@@ -1268,6 +1280,15 @@ def apply_gfm(root: Path, out: Path) -> None:
 
 
 # --- CLI ------------------------------------------------------------------------------------
+
+
+def exit_on_signals() -> None:
+    """End in the normal way when a script that has temporary directories or builds of its own
+    is terminated or its terminal closes, so that they are cleaned up."""
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None and signal.getsignal(number) != signal.SIG_IGN:       # nohup
+            signal.signal(number, lambda received, _: sys.exit(128 + received))
 
 
 def _print(problems: Pairs, warnings: Pairs, stream: Any = None) -> None:

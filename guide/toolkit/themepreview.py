@@ -46,9 +46,7 @@ SAMPLE_TITLE = "Theme sample"
 SKIP = ("build", "dist", ".git", ".guide", ".claude", "node_modules")
 SKIP_ANYWHERE = ("node_modules", ".venv")       # large, and no part of a guide
 COMMAND_SECONDS = 1200          # npm install, a build, or a print that takes longer hangs
-# What git sets for its hooks: with these, git -C would still work on the caller's repository.
-GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+DRAIN_SECONDS = 5               # for the last output of a command that was stopped
 START_PAGES = ("index", "README", "SUMMARY")
 REFRESH_RE = re.compile(r'<meta\b[^>]*http-equiv="refresh"[^>]*\burl=([^"\s>]+)', re.I)
 TAIL = 15                       # lines of a failed command that are shown
@@ -63,7 +61,7 @@ class PreviewError(Exception):
 
 def _environment() -> dict[str, str]:
     """The environment for commands that work on the copy."""
-    return {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS", *GIT_VARIABLES)}
+    return {k: v for k, v in guidecfg.git_environment().items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS")}
 
 
 def _run(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -78,7 +76,11 @@ def _run(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
         output, _ = proc.communicate(timeout=COMMAND_SECONDS)
     except subprocess.TimeoutExpired:
         _kill(proc)
-        return 124, f"{proc.communicate()[0]}\n{command[0]}: no result after {COMMAND_SECONDS} s"
+        try:
+            output, _ = proc.communicate(timeout=DRAIN_SECONDS)
+        except subprocess.TimeoutExpired as err:        # a child in a group of its own holds the pipe
+            output = (err.output or b"").decode(errors="replace")
+        return 124, f"{output}\n{command[0]}: no result after {COMMAND_SECONDS} s"
     except BaseException:
         _kill(proc)
         proc.wait()
@@ -100,12 +102,12 @@ def _tail(output: str) -> str:
 # --- the temporary copy ----------------------------------------------------------------------
 
 
-def _write(guide: Path, path: Path, text: str) -> None:
+def _write(top: Path, path: Path, text: str) -> None:
     """Write a file of the copy. A link in it may still lead to the author's files: a linked
-    file is replaced, and a linked directory outside the copy is refused."""
+    file is replaced, and a linked directory that leaves top is refused."""
+    if not path.parent.resolve().is_relative_to(top.resolve()):
+        raise PreviewError(f"{os.path.relpath(path.parent, top)} is a link out of the guide; the preview cannot add to it")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.parent.resolve().is_relative_to(guide.resolve()):
-        raise PreviewError(f"{path.parent.relative_to(guide)} is a link out of the guide; the preview cannot add to it")
     if path.is_symlink():
         path.unlink()
     path.write_text(text)
@@ -141,15 +143,15 @@ def copy_guide(root: Path, dest: Path) -> tuple[Path, Path]:
     return host, host / prefix
 
 
-def _placeholders(guide: Path) -> None:
-    """What create has not written yet when it asks about a drafted theme."""
+def _placeholders(guide: Path, top: Path | None = None) -> None:
+    """What create has not written yet when it asks about a drafted theme. The front page of
+    an embedded guide lies outside it, in the copied host repository (top)."""
     if not (guide / "baseline.yaml").is_file():
         _write(guide, guide / "baseline.yaml", yaml.safe_dump({"captured": "2026-01-01", "sources": [
             {"id": "sample", "repo": "https://example.com/sample", "commit": "0" * 40}]}))
     front = guidecfg.embedded_front_page(guide)
     if front is not None and not front.is_file():
-        front.parent.mkdir(parents=True, exist_ok=True)
-        front.write_text(f"# {guidecfg.load_guide(guide).title}\n\nThe front page of the guide goes here.\n")
+        _write(top or guide, front, f"# {guidecfg.load_guide(guide).title}\n\nThe front page of the guide goes here.\n")
 
 
 def place_theme(guide: Path, stage: Path) -> None:
@@ -291,7 +293,7 @@ def preview(root: Path, stage: Path, out: Path, run: Runner = _run) -> list[Path
         top, guide = copy_guide(root, Path(tmp).resolve())
         _git(top, "init", "--quiet", "-b", "main")      # an embedded guide must be in a repository
         place_theme(guide, stage)
-        _placeholders(guide)
+        _placeholders(guide, top)
         adapter = guidecfg.load_adapter(guide)
         page = content_page(guide, adapter) or add_sample(guide, adapter)
         if (root / "node_modules").is_dir():
@@ -326,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that the copy goes, too
+    project_theme.exit_on_signals()     # so that the copy goes, too
     try:
         for image in preview(args.root, args.stage, args.out):
             print(image)

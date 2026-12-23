@@ -385,17 +385,41 @@ def test_a_preview_with_code_is_not_shown(packs, tmp_path, monkeypatch, body, sh
     assert (tmp_path / "previews" / "both.svg").exists() is shown
 
 
-def test_previews_stop_at_the_first_failed_download(catalog, tmp_path):
-    asked = []
+def test_previews_stop_when_the_host_stops_answering(catalog, tmp_path, monkeypatch):
+    monkeypatch.setattr(themepack, "OPEN_SECONDS", 0.5)
+    asked, release = [], threading.Event()
 
     def handler(path):
         asked.append(path)
-        return files_in(catalog)(path) if path.endswith(".json") else (503, {}, b"")
+        if not path.endswith(".json"):
+            release.wait(5)
+        return files_in(catalog)(path)
     with serve(handler) as url:
         found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(url),
                                      tmp_path / "previews")
-    assert len(found.declared) == 2 and found.error == "" and found.previews_error == "HTTP status 503"
+        release.set()
+    assert len(found.declared) == 2 and found.error == "" and found.previews_error == "no answer within 0.5 s"
     assert len(asked) == 2
+
+
+def test_a_missing_archive_costs_only_its_preview(catalog, tmp_path):
+    (catalog / "both-1.2.0.zip").unlink()
+
+    def previews(location) -> dict[str, bool]:
+        found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(location)),
+                                     tmp_path / "previews")
+        assert found.previews_error
+        return {p.name: bool(p.preview) for p in found.declared}
+    assert previews(catalog) == {"both": False, "mkdocs-only": True}
+    with serve(files_in(catalog)) as url:
+        assert previews(url) == {"both": False, "mkdocs-only": True}
+
+
+def test_an_entry_with_unusable_file_names_is_ignored(catalog):
+    change_index(catalog, lambda packs: next(p for p in packs if p["manifest"]["name"] == "both")["files"].update(
+        {"\x1b[2Jevil": "0" * 64}))
+    found = listing("antora", catalog)
+    assert "both" not in dict(names(found.declared)) and found.ignored == ["both: archive or checksums missing"]
 
 
 def test_a_corrupt_archive_costs_only_its_preview(catalog, tmp_path):
@@ -1129,6 +1153,17 @@ def test_a_changed_font_weight_is_shown(guide, tmp_path, catalog, packs):
     assert "fonts/Karla-VF.woff2 [200, 800] normal -> fonts/Karla-VF.woff2 [300, 700] normal" in change.text
 
 
+def test_the_diff_never_expands_yaml_aliases(guide, tmp_path):
+    root = guide()
+    (root / "theme").mkdir()
+    levels = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    levels += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]" for i in range(1, 30)]
+    (root / "theme" / "theme.yaml").write_text(
+        "\n".join(levels) + "\nfonts: {body: {files: [{file: x.woff2, weight: *a29}]}}\n")
+    changes = themepack.diff(put(root, "neutral", tmp_path).dir)
+    assert all(len(change.text) < 20_000 for change in changes)
+
+
 def test_the_diff_shows_no_control_characters(guide, tmp_path, capsys):
     root = guide()
     (root / "theme").mkdir()
@@ -1240,8 +1275,23 @@ def test_a_linked_pack_fails(packs):
     assert themepack.check_pack(packs / "both") == ([("both", theme.LINKS_MSG)], {})
 
 
-def test_a_deep_file_in_a_pack_is_a_problem(packs):
-    (packs / "both" / "intent.yaml").write_text("[" * 5000)
+def test_a_huge_contract_number_is_a_problem(packs):
+    path = packs / "both" / "pack.yaml"
+    path.write_text(path.read_text().replace("mkdocs: {contract: 1", "mkdocs: {contract: 0x" + "f" * 6000))
+    assert check(packs / "both") == [
+        "pack.yaml:backends.mkdocs.contract: the mkdocs adapter has theme contract 1 (got a number)"]
+
+
+def test_a_file_name_never_starts_a_new_line(packs):
+    folder = packs / "both" / "variants" / "gfm"
+    folder.mkdir()
+    (folder / "a\n::error::x.png").write_text("")
+    assert not any("\n" in line for line in check(packs / "both"))
+
+
+@pytest.mark.parametrize("text", ["[" * 5000, "description: !!timestamp abc"])
+def test_a_file_yaml_cannot_build_is_a_problem(packs, text):
+    (packs / "both" / "intent.yaml").write_text(text)
     ((loc, message),) = themepack.check_pack(packs / "both")[0]
     assert loc == "intent.yaml" and message.startswith("cannot be read as YAML (")
 

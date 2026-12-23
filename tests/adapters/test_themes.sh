@@ -135,10 +135,12 @@ print_cases() {
   for role in heading body code; do
     if ! reprint "d['fonts']['$role'] = None"; then
       failed "gfm: print without the $role font"; tail -10 "$log"
-    elif out=$(pdfpy "$tmp/themed.pdf" "$pdf" 2>&1); then
-      failed "gfm: the PDF does not use the theme's $role font ($out)"
     else
-      pass "gfm: the PDF uses the theme's $role font, and prints without one"
+      out=$(pdfpy "$tmp/themed.pdf" "$pdf" 2>&1)
+      case $out in
+        *"differs in"*|*"pages against"*) pass "gfm: the PDF uses the theme's $role font, and prints without one" ;;
+        *) failed "gfm: the PDF does not use the theme's $role font ($out)" ;;
+      esac
     fi
   done
   if reprint "d.update(band={'background': '#1f2a44', 'text': None, 'rule': None}, accent=None, fonts={})"; then

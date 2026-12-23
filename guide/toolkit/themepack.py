@@ -27,7 +27,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import sys
 import tempfile
@@ -141,7 +140,7 @@ def parse_manifest(data: Any, base: Path | None) -> tuple[Manifest | None, Pairs
     if not raw:
         p.add("backends", "must name at least one backend")
     for backend, entry in raw.items():
-        key = f"backends.{backend}"
+        key = f"backends.{project_theme._got(backend)}"
         if not isinstance(backend, str) or not NAME_RE.fullmatch(backend):
             p.add(key, "not a backend name")
             continue
@@ -165,10 +164,10 @@ def parse_manifest(data: Any, base: Path | None) -> tuple[Manifest | None, Pairs
 
 def _read_yaml(path: Path, name: str) -> tuple[Any, Pairs]:
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")), []
+        return project_theme.load_yaml(path.read_text(encoding="utf-8")), []
     except FileNotFoundError:
         return None, [(name, "missing")]
-    except (OSError, ValueError, RecursionError, yaml.YAMLError) as err:
+    except (OSError, ValueError, yaml.YAMLError) as err:
         return None, [(name, f"cannot be read as YAML ({project_theme._got(err)})")]
 
 
@@ -274,7 +273,8 @@ def _variant_problems(pack: Pack, fmt: str, backend: Backend, states: dict[str, 
     if adapter is None:
         return [(key, f"no adapter for {fmt} in this plugin, or one without themes")]
     if backend.contract != adapter.contract:
-        return [(f"{key}.contract", f"the {fmt} adapter has theme contract {adapter.contract} (got {backend.contract})")]
+        return [(f"{key}.contract", f"the {fmt} adapter has theme contract {adapter.contract} "
+                 f"(got {project_theme._got(backend.contract)})")]
     if backend.variant == "native":
         states[fmt] = "native"
         if not (pack.path / "variants" / fmt / "theme.yaml").is_file():
@@ -320,7 +320,7 @@ def check_pack(path: Path, build: bool = False) -> tuple[Pairs, dict[str, str]]:
         native = {fmt for fmt, backend in pack.manifest.backends.items() if backend.variant == "native"}
         for rel in project_theme._walk(path / "variants")[0]:
             if PurePosixPath(rel).parts[0] not in native or len(PurePosixPath(rel).parts) == 1:
-                problems.append((f"variants/{rel}", f"not part of a variant {MANIFEST} declares native"))
+                problems.append((f"variants/{project_theme.printable(rel)}", f"not part of a variant {MANIFEST} declares native"))
         for fmt, backend in pack.manifest.backends.items():
             problems += [p for p in _variant_problems(pack, fmt, backend, states) if p not in problems]
         if build and not problems:
@@ -426,6 +426,10 @@ class CatalogError(PackError):
     """The catalog cannot be reached or read; the message is one line."""
 
 
+class HostError(CatalogError):
+    """The host of the catalog does not answer: asking it for more only costs more time."""
+
+
 def _allowed_url(url: str) -> bool:
     """https, or plain http to this machine (tests)."""
     parts = urllib.parse.urlsplit(url)
@@ -461,7 +465,7 @@ def _fetch(url: str) -> bytes:
                     if size > MAX_BYTES:
                         raise CatalogError(f"larger than {MAX_BYTES // 1_000_000} MB")
                     if time.monotonic() > deadline:
-                        raise CatalogError(f"not finished after {READ_SECONDS} s")
+                        raise HostError(f"not finished after {READ_SECONDS} s")
                     chunks.append(chunk)
                 expected = response.headers.get("Content-Length", "")
                 if expected.isdigit() and size < int(expected):     # read() reports no early end
@@ -475,16 +479,16 @@ def _fetch(url: str) -> bytes:
 
     threading.Thread(target=work, daemon=True).start()
     if not opened.wait(OPEN_SECONDS):
-        raise CatalogError(f"no answer within {OPEN_SECONDS} s")
+        raise HostError(f"no answer within {OPEN_SECONDS} s")
     if not done.wait(max(0.0, deadline - time.monotonic())):
-        raise CatalogError(f"not finished after {READ_SECONDS} s")
+        raise HostError(f"not finished after {READ_SECONDS} s")
     if (err := result.get("error")) is None:
         return result["data"]
     if isinstance(err, CatalogError):
         raise err
     if isinstance(err, urllib.error.HTTPError):
         raise CatalogError(f"HTTP status {err.code}") from err
-    raise CatalogError(project_theme._got(getattr(err, "reason", None) or err or type(err).__name__)) from err
+    raise HostError(project_theme._got(getattr(err, "reason", None) or err or type(err).__name__)) from err
 
 
 @dataclass
@@ -578,7 +582,8 @@ def _index_entry(raw: Any) -> tuple[IndexEntry | None, str]:
         return None, f"{manifest.name}: {_lines(problems[:1])}"
     files = raw.get("files")
     if raw.get("archive") != f"{manifest.name}-{manifest.version}.zip" or not isinstance(files, dict) or not all(
-            isinstance(sha, str) and SHA256_RE.fullmatch(sha) for sha in files.values()):
+            isinstance(sha, str) and SHA256_RE.fullmatch(sha) and project_theme.PATH_RE.fullmatch(rel)
+            for rel, sha in files.items()):
         return None, f"{manifest.name}: archive or checksums missing"
     return IndexEntry(manifest, intent, raw["archive"], files), ""
 
@@ -642,7 +647,7 @@ class Listing:
     declared: list[Listed]          # packs whose manifest names the format
     other: list[Listed]             # packs that can be mapped or drafted for it
     error: str = ""                 # why the catalog could not be read
-    previews_error: str = ""        # why the previews from the first missing one on are left out
+    previews_error: str = ""        # why previews are missing: the first download that failed
     ignored: list[str] = field(default_factory=list)
 
 
@@ -668,7 +673,7 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
     """The packs for a format in the order of FR-023: the built-in ones, the ones that
     declare the format (native, mapped, drafted), the others. A catalog that cannot be read
     leaves error set. previews is a directory for the preview images of the declared packs;
-    the first archive that cannot be downloaded ends them, so a dead host costs one timeout."""
+    a host that does not answer ends them, so it costs one timeout and not one per pack."""
     builtin = []
     for name in BUILTIN:
         pack = load_pack(THEMES_DIR / name)
@@ -692,12 +697,14 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
             listing.other.append(listed)
             continue
         listing.declared.append(listed)
-        if previews is not None and not listing.previews_error:
+        if previews is not None:
             rel = found.manifest.backends[fmt].preview
             try:
                 image = _unpack(name, catalog.read(found.archive), found.files)[rel]
             except CatalogError as err:
-                listing.previews_error = str(err)
+                listing.previews_error = listing.previews_error or str(err)
+                if isinstance(err, HostError):
+                    previews = None
                 continue
             except (PackError, KeyError):
                 continue                        # adoption reports it when the pack is chosen
@@ -877,7 +884,7 @@ def _stage_pack(root: Path, pack: Pack, source: str, out: Path, native: bool) ->
     backend, gaps = pack.manifest.backends.get(adapter.format), []
     if backend and backend.variant == "native" and backend.contract != adapter.contract and native:
         raise PackError(f"the {adapter.format} variant of {pack.manifest.name} is made for theme contract "
-                        f"{backend.contract}, the guide's toolkit has {adapter.contract}; use --no-native for a "
+                        f"{project_theme._got(backend.contract)}, the guide's toolkit has {adapter.contract}; use --no-native for a "
                         "variant made from the design intent", code=3)
     if backend and backend.variant == "native" and backend.contract == adapter.contract:
         files, variant = _native_files(pack, adapter.format), "native"
@@ -923,7 +930,7 @@ def _author_changed(rel: str, current: dict[str, bytes], origin: dict | None) ->
 def _values(data: bytes | None) -> dict[str, str]:
     """The settings of a theme.yaml as key path to value, for a readable comparison."""
     try:
-        parsed = yaml.safe_load(data.decode("utf-8")) if data else {}
+        parsed = project_theme.load_yaml(data.decode("utf-8")) if data else {}
     except (ValueError, yaml.YAMLError):
         return {}
     out: dict[str, str] = {}
@@ -935,10 +942,10 @@ def _values(data: bytes | None) -> dict[str, str]:
         elif isinstance(value, dict):
             out[key] = f"{value['color']}, {value['width']} px"
         elif key.endswith(".files") and isinstance(value, list):
-            out[key] = ", ".join(f"{f.get('file')} {f.get('weight')} {f.get('style', 'normal')}"
-                                 if isinstance(f, dict) else str(f) for f in value)
+            out[key] = ", ".join(" ".join(map(project_theme._got, (f.get("file"), f.get("weight"), f.get("style", "normal"))))
+                                 if isinstance(f, dict) else project_theme._got(f) for f in value)
         else:
-            out[key] = str(value)
+            out[key] = project_theme._got(value)
     walk(parsed, "")
     return out
 
@@ -1333,7 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
     if not THEMES_DIR.is_dir():         # the toolkit is copied into guides as a whole
         print("themepack.py runs from the cc-guide plugin, not from a guide project", file=sys.stderr)
         return 1
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that temporary directories go
+    project_theme.exit_on_signals()     # so that temporary directories go
     try:
         return _run(_parser().parse_args(argv))
     except PackError as err:

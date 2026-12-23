@@ -1,6 +1,7 @@
 """guide/toolkit/themepreview.py: the temporary copy and the pages it shows (specs/010-theme-packs, T029)."""
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -240,6 +241,14 @@ def test_git_variables_of_the_caller_do_not_reach_the_copy(tmp_path, stage, monk
     assert snapshot(other) == before
 
 
+def test_git_variables_of_the_host_repository(embedded, tmp_path, stage, monkeypatch):
+    host, root = embedded
+    monkeypatch.setenv("GIT_DIR", str(host / ".git"))       # as in one of its hooks
+    build = Build()
+    themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
+    assert build.shots
+
+
 def test_a_linked_file_of_the_guide_is_not_written_through(tmp_path, stage):
     root, build = new_guide(tmp_path, "gfm"), Build()
     shared = tmp_path / "shared.yaml"
@@ -259,6 +268,9 @@ def test_a_linked_directory_the_preview_would_write_to_is_refused(tmp_path, stag
     with pytest.raises(themepreview.PreviewError, match="docs is a link out of the guide"):
         themepreview.preview(root, stage("gfm"), tmp_path / "out", run=Build())
     assert snapshot(tmp_path / "docs") == before
+    with pytest.raises(themepreview.PreviewError, match="docs/new is a link out of the guide"):
+        themepreview._write(root, root / "docs" / "new" / "a.md", "")
+    assert not (tmp_path / "docs" / "new").exists()
 
 
 def test_dependencies_and_worktrees_below_the_guide_are_not_copied(tmp_path, stage):
@@ -284,6 +296,15 @@ def test_a_command_that_hangs_ends_with_its_children(tmp_path, monkeypatch):
     assert gone(int((tmp_path / "pid").read_text()))
 
 
+def test_a_child_that_left_the_group_does_not_hold_the_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr(themepreview, "COMMAND_SECONDS", 1)
+    monkeypatch.setattr(themepreview, "DRAIN_SECONDS", 1)
+    child = "import os, time; os.setsid(); time.sleep(12)"
+    start = time.monotonic()
+    status, output = themepreview._run(["bash", "-c", f"echo begin; {sys.executable} -c '{child}' & wait"], tmp_path, {})
+    assert status == 124 and "begin" in output and time.monotonic() - start < 8
+
+
 def gone(pid: int) -> bool:
     for _ in range(50):
         if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z"):
@@ -292,7 +313,8 @@ def gone(pid: int) -> bool:
     return False
 
 
-def test_a_terminated_preview_leaves_no_copy_and_no_build(tmp_path, stage):
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGHUP])
+def test_a_terminated_preview_leaves_no_copy_and_no_build(tmp_path, stage, number):
     root, tmp, bin_dir = new_guide(tmp_path, "gfm"), tmp_path / "tmp", tmp_path / "bin"
     tmp.mkdir(), bin_dir.mkdir()
     (bin_dir / "make").write_text(f"#!/bin/bash\necho $$ > {tmp_path}/pid\nsleep 30\n")
@@ -304,8 +326,8 @@ def test_a_terminated_preview_leaves_no_copy_and_no_build(tmp_path, stage):
         if (tmp_path / "pid").is_file() and (tmp_path / "pid").read_text().strip():
             break
         time.sleep(0.1)
-    proc.terminate()
-    assert proc.wait(20) == 143
+    proc.send_signal(number)
+    assert proc.wait(20) == 128 + number
     assert list(tmp.glob("guide-preview-*")) == [] and gone(int((tmp_path / "pid").read_text()))
 
 

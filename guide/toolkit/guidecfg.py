@@ -372,10 +372,20 @@ def _date(value: Any) -> str | None:
 # --- embedded mode helpers (specs/005-embedded-guide) --------------------------
 
 
+# What git sets for its hooks: with these, git -C still works on the caller's repository.
+GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def git_environment() -> dict[str, str]:
+    """The environment for a git command on a repository the caller names."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_VARIABLES}
+
+
 def host_toplevel(root: Path) -> Path | None:
     """The top level of the git repository that contains root (None outside a repository)."""
     try:
-        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"], env=git_environment(),
                               capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
