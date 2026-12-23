@@ -32,7 +32,8 @@
 // theme's PDF values to build/theme/theme.json (tools/guide/theme.py): the band's
 // background, text color, and rule, the link color, and the fonts for headings, body text,
 // and code. A value the theme leaves out keeps today's styling. A guide without a logo gets
-// a band with its title when the theme sets a band background. Without that output the
+// a band with its title when the theme sets a band background; without a text color of its
+// own, the title is white, or black on a band that is too light for white. Without that output the
 // print stops with "theme output missing; run make check"; without a theme nothing changes.
 //
 // CC_GUIDE_TITLE_IMAGE=<absolute path> also writes the title page to that PNG file, before
@@ -426,6 +427,14 @@ async function writeTitleImage(page, theme, file) {
   await page.setViewportSize(viewport);
 }
 
+// White, the color of the logo on today's band, or black where white misses a contrast of
+// 4.5:1 (WCAG 2). One of the two always reaches it.
+function readableOn(background) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(background.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? '#ffffff' : '#000000';
+}
+
 // Print CSS for a project theme, with the rules of neutralCss for the fonts. stock holds the
 // computed heading and code fonts from before: a theme that sets only the body font leaves
 // them as they are, although `body *` reaches every element.
@@ -448,7 +457,8 @@ function themeCss(theme, stock) {
   if (theme.accent) css.push(`a, .md-typeset a { color: ${theme.accent} !important; }`);
   if (theme.background) css.push(`.guide-brand-band { background: ${theme.background} !important; }`);
   if (theme.rule) css.push(`.guide-brand-band { border-bottom: ${theme.rule.width}px solid ${theme.rule.color} !important; }`);
-  css.push(`.guide-brand-band h1 { margin: 0; color: ${theme.text || '#ffffff'} !important; }`);
+  const text = theme.text || (theme.background ? readableOn(theme.background) : '#ffffff');
+  css.push(`.guide-brand-band h1 { margin: 0; color: ${text} !important; }`);
   return css.join('\n');
 }
 

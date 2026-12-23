@@ -28,7 +28,7 @@ fonts:                           # every role is optional
 stylesheets: [extra.css]         # optional, loaded after the generated rules, in this order
 pdf:                             # every value is optional; the same keys for all adapters
   band_background: "#1f2a44"     # default: colors.header_background
-  band_text: "#ffffff"
+  band_text: "#ffffff"           # default: white, or black where white misses 4.5:1 on the band
   band_rule: none                # none, or {color, width}
   accent: "#b4325a"
   heading_font: heading          # a role of `fonts`
@@ -71,7 +71,7 @@ Values the table does not list are reported in the same form, for example `must 
 
 Warnings print as `<location>: warning: <message>` and never fail:
 
-- contrast below 4.5:1 for text on page background, header text on header background, and accent on page background, per scheme: `contrast <r>:1 of <a> on <b> is below 4.5:1`. Unset values use the adapter's `default`.
+- contrast below 4.5:1 for text on page background, header text on header background, and accent on page background, per scheme: `contrast <r>:1 of <a> on <b> is below 4.5:1`. Unset values use the adapter's `default`, in a dark scheme `default_dark` when the adapter has it.
 - MkDocs: `mkdocs.yml:theme.palette: replaced by the project theme` (also `theme.font`).
 - Antora: the shadowing warning of spec 002 for files in `ui/supplemental/theme/`.
 

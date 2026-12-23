@@ -150,6 +150,13 @@ print_cases() {
   else
     failed "gfm: print with a band background only"; tail -10 "$log"
   fi
+  # FR-006: without a text color, the title is white on a dark band and black on a light one.
+  for case in '#1f2a44:#ffffff' '#f4e9d8:#000000'; do
+    out="no PDF"
+    reprint "d.update(band={'background': '${case%%:*}', 'text': None, 'rule': None}, accent=None, fonts={})" \
+      && out=$(pdfpy --band-text "$pdf" "${case%%:*}")
+    [[ $out == "${case#*:}" ]] && pass "gfm: a title on ${case%%:*} without band_text is $out" || failed "gfm: title on ${case%%:*} is $out"
+  done
   echo 'no font' > "$tmp/broken.woff2"
   if reprint "d['fonts']['body']['faces'][0]['file'] = '$tmp/broken.woff2'"; then
     failed "gfm: a font that does not load was printed"
@@ -248,8 +255,26 @@ own_theme() {
   fi
 }
 
+# colors_only <format>: a theme that is one file with one color, on the guide own_theme built. In
+# MkDocs a dark one, whose other colors must be the ones the contrast warnings assume.
+colors_only() {
+  local fmt=$1 dir=$tmp/own-$1 scheme=light got
+  [[ -d $dir ]] || return
+  [[ $fmt == mkdocs ]] && scheme=dark
+  rm -rf "$dir/theme" && mkdir "$dir/theme"
+  printf 'schema: 1\nadapter: %s\ncontract: 1\nscheme: %s\ncolors: {accent: "#0a7d5c"}\n' "$fmt" "$scheme" >"$dir/theme/theme.yaml"
+  if ! make -C "$dir" site >"$log" 2>&1 || ! got=$(probe "$fmt" "$dir"); then
+    failed "$fmt: make site with a theme of one color"; tail -10 "$log"; return
+  fi
+  expect "$fmt: a theme of one color builds and shows" "$got" 'd["linkColor"] == "rgb(10, 125, 92)"'
+  if [[ $fmt == mkdocs ]]; then
+    expect "mkdocs: Material's dark scheme has the colors of default_dark" "$got" \
+      'd["headerBackground"] == "rgb(64, 81, 181)" and d["pageBackground"] == "rgb(30, 33, 41)" and d["codeBackground"] == "rgb(39, 42, 53)" and d["textColor"] == "rgba(226, 228, 233, 0.82)"'
+  fi
+}
+
 if wants own; then
-  for fmt in antora mkdocs gfm; do own_theme "$fmt"; done
+  for fmt in antora mkdocs gfm; do own_theme "$fmt"; colors_only "$fmt"; done
 fi
 
 # --- regression: guides without a theme do not change (US2, FR-013, SC-002) -----------------

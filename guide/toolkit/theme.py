@@ -127,6 +127,11 @@ class Option:
     shade: float | None = None
     contrast: str | None = None
     default: str | None = None
+    default_dark: str | None = None     # in a dark scheme, when the backend has one
+
+    def default_in(self, scheme: str) -> str | None:
+        """Today's value in a scheme; a backend without a dark one keeps its page as it is."""
+        return self.default_dark if scheme == "dark" and self.default_dark is not None else self.default
 
 
 @dataclass
@@ -160,7 +165,8 @@ def load_adapter_theme(path: Path) -> AdapterTheme | None:
     if not isinstance(block, dict):
         return None
     colors = {name: Option(name=name, type=opt.get("type", "color"), source=opt.get("from"),
-                           shade=opt.get("shade"), contrast=opt.get("contrast"), default=opt.get("default"))
+                           shade=opt.get("shade"), contrast=opt.get("contrast"), default=opt.get("default"),
+                           default_dark=opt.get("default_dark"))
               for name, opt in (block.get("colors") or {}).items()}
     return AdapterTheme(format=str(data.get("format")), contract=int(block["contract"]),
                         alternate=bool(block.get("alternate")), colors=colors)
@@ -926,13 +932,14 @@ def sets_palette(theme: Theme) -> bool:
 
 def _warnings(root: Path, theme: Theme, adapter: AdapterTheme) -> Pairs:
     out: Pairs = []
-    for key in ("colors", "alternate"):
+    other = "dark" if theme.scheme == "light" else "light"
+    for key, scheme in (("colors", theme.scheme), ("alternate", other)):
         values = getattr(theme, key)
         for name, option in adapter.colors.items():
             if option.contrast is None or not (name in values or option.contrast in values):
                 continue
             back = adapter.colors[option.contrast]
-            pair = values.get(name, option.default), values.get(back.name, back.default)
+            pair = values.get(name, option.default_in(scheme)), values.get(back.name, back.default_in(scheme))
             if None not in pair and (ratio := contrast(*pair)) < MIN_CONTRAST:
                 out.append((f"{THEME_FILE}:{key}.{name}",
                             f"contrast {_ratio(ratio)} of {name} on {back.name} is below {MIN_CONTRAST}:1"))
@@ -1132,8 +1139,9 @@ def map_intent(intent: dict, adapter: AdapterTheme) -> tuple[Theme, list[Gap]]:
         alternate, more = _map_colors(intent["alternate"], "dark" if scheme == "light" else "light", adapter)
         gaps += [Gap(f"alternate.{gap.option}", gap.reason, gap.value) for gap in more]
     roles = intent["colors"]
-    pdf: dict[str, Any] = {"band_background": roles["header_background"], "band_text": roles["header_text"],
-                           "band_rule": roles["rule"]}
+    pdf: dict[str, Any] = {"band_background": roles["header_background"], "band_rule": roles["rule"]}
+    if contrast(roles["header_text"], roles["header_background"]) >= MIN_CONTRAST:
+        pdf["band_text"] = roles["header_text"]             # else the printer takes black or white
     if contrast(roles["accent"], "#ffffff") >= MIN_CONTRAST:    # the PDF page is white
         pdf["accent"] = roles["accent"]
     pdf.update(PDF_FONTS)

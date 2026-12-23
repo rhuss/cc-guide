@@ -1229,6 +1229,19 @@ def test_a_filled_header_text_colors_the_band(guide, tmp_path, packs):
     assert theme.load(root).pdf["band_text"] == "#fdf6e3"
 
 
+def test_a_filled_header_text_that_is_hard_to_read_stays_out_of_the_pdf(guide, tmp_path, packs):
+    def pale(pack):
+        edit(pack / "intent.yaml", lambda d: d["colors"].update(header_text=d["colors"]["header_background"]))
+        edit(pack / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
+    root = guide("mkdocs")
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=pale))
+    assert "band_text" not in yaml.safe_load((staged.theme_dir / "theme.yaml").read_text())["pdf"]
+    themepack.fill(staged.dir, {"header_text": "#fdf6e3"})
+    themepack.apply(themepack.fill(staged.dir, {"header_text": "#443322"}).dir)
+    applied = theme.load(root)
+    assert applied.colors["header_text"] == "#443322" and "band_text" not in applied.pdf
+
+
 def test_a_filled_accent_too_pale_for_paper_stays_out_of_the_pdf(draft):
     root, staged = draft
     themepack.apply(themepack.fill(staged.dir, {"accent": "#7fb2d9"}).dir)

@@ -194,6 +194,7 @@ def on_post_build(env) -> None:
     project_theme.write_pdf_info(root, theme)
     if css is not None:
         dest = Path(env.conf["site_dir"]) / THEME_SITE_DIR
+        dest.mkdir(parents=True, exist_ok=True)     # a theme of colors only has no files to copy
         project_theme.copy_files(root, dest)
         (dest / project_theme.GENERATED_CSS).write_text(css, encoding="utf-8")
 

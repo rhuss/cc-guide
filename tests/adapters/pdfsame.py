@@ -4,6 +4,7 @@ every page renders to the same image. File metadata does not count.
   uv run --no-project --with pypdfium2 --with pillow python tests/adapters/pdfsame.py A.pdf B.pdf
   ... pdfsame.py --color A.pdf PAGE '#rrggbb'    share of the page's pixels in that color (0 to 1)
 
+  ... pdfsame.py --band-text A.pdf '#rrggbb'     the text color in the title band of that color
   ... pdfsame.py --images A.png B.png            two screenshots
 
 Exits 1 and names the first page that differs.
@@ -29,9 +30,24 @@ def color_share(path: str, page: int, color: str) -> float:
     return hits / (image.width * image.height)
 
 
+def band_text(path: str, color: str) -> str:
+    """The most frequent color inside the band of the first page, after the band's own."""
+    image = pdfium.PdfDocument(path)[0].render(scale=SCALE).to_pil().convert("RGB")
+    want = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+    mask = Image.new("L", image.size)
+    mask.putdata([255 * (pixel == want) for pixel in image.getdata()])
+    if not (box := mask.getbbox()):
+        return "no band"
+    counts = image.crop(box).getcolors(maxcolors=image.width * image.height)
+    return "#%02x%02x%02x" % max((n, got) for n, got in counts if got != want)[1]
+
+
 def main(argv: list[str]) -> int:
     if argv[0] == "--color":
         print(f"{color_share(argv[1], int(argv[2]), argv[3]):.4f}")
+        return 0
+    if argv[0] == "--band-text":
+        print(band_text(argv[1], argv[2]))
         return 0
     if argv[0] == "--images":
         a, b = ([Image.open(path).convert("RGB")] for path in argv[1:])

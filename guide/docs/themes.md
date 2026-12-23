@@ -97,7 +97,7 @@ The `pdf` block is the same for every format.
 | Key | Value | Without it |
 |---|---|---|
 | `band_background` | color of the band at the top of the title page | `header_background`; without that, today's title page |
-| `band_text` | color of the guide title in the band | white |
+| `band_text` | color of the guide title in the band | white, or black on a band that is too light for white |
 | `band_rule` | `none`, or a rule under the band | no rule |
 | `accent` | color of links | today's link color |
 | `heading_font`, `body_font`, `code_font` | a role from `fonts`: `heading`, `body`, or `code` | today's PDF font |
@@ -114,7 +114,7 @@ The band shows the guide's logo when it has one. Otherwise it shows the guide ti
 - an SVG file with `<script>`, `<foreignObject>`, an `on...` attribute, elements inside `<style>`, or a reference that leaves the file or `theme/`;
 - a file named `guide-theme.css`, the name of the generated stylesheet.
 
-A color pair below a contrast of 4.5:1 is a warning, not an error: text on page background, header text on header background, and links on page background.
+A color pair below a contrast of 4.5:1 is a warning, not an error: text on page background, header text on header background, and links on page background. For a color you leave out, the check takes the backend's own color of the scheme.
 
 ```bash
 uv run tools/guide/theme.py validate

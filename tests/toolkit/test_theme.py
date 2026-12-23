@@ -42,6 +42,7 @@ def test_adapter_blocks_match_contract(fmt):
         assert option.get("contrast") is None or option["contrast"] in colors
         assert option.get("shade") == (0.75 if name == "accent_hover" else None)
         assert option.get("type") == ("rule" if name == "header_rule" else None)
+        assert ("default_dark" in option) is (fmt == "mkdocs")      # only MkDocs has a dark scheme of its own
         assert option["default"] == "none" if name == "header_rule" else option["default"].startswith("#")
 
 
@@ -563,9 +564,40 @@ def test_contrast_warnings(tmp_path):
 
 
 def test_contrast_is_checked_per_scheme(tmp_path):
+    # The unset link color of the dark scheme is Material's, which can be read on this page.
     root = make_guide(tmp_path, "mkdocs", alternate={"text": "#222222", "page_background": "#111111"})
-    warnings = theme.check_guide(root)[1]
-    assert [loc for loc, _ in warnings] == ["theme/theme.yaml:alternate.accent", "theme/theme.yaml:alternate.text"]
+    assert contrast_warnings(root) == ["alternate.text"]
+    path = root / "theme" / "theme.yaml"
+    path.write_text(path.read_text().replace("alternate:\n", "alternate:\n  accent: '#223366'\n"))
+    assert contrast_warnings(root) == ["alternate.accent", "alternate.text"]
+
+
+def contrast_warnings(root: Path) -> list[str]:
+    return [loc.removeprefix("theme/theme.yaml:") for loc, _ in theme.check_guide(root)[1]]
+
+
+def test_unset_colors_of_a_dark_scheme_come_from_the_backends_dark_scheme(tmp_path):
+    # Pale text and links read well on Material's dark page, and would not on its light one.
+    root = make_guide(tmp_path, "mkdocs", scheme="dark", colors={"text": "#e3e6ee", "accent": "#f08cab"}, alternate={})
+    assert contrast_warnings(root) == []
+    make = lambda **kw: (root / "theme" / "theme.yaml").write_text(yaml.safe_dump(  # noqa: E731
+        {**yaml.safe_load((THEMES / "plain/mkdocs/theme.yaml").read_text()), **kw}))
+    make(scheme="dark", colors={"text": "#222222"}, alternate={})
+    assert contrast_warnings(root) == ["colors.text"]
+    # The second scheme is the other one: dark next to a light default ...
+    make(scheme="light", colors={"text": "#222222"}, alternate={"text": "#e3e6ee"})
+    assert contrast_warnings(root) == []
+    make(scheme="light", colors={"text": "#e3e6ee"}, alternate={"text": "#222222"})
+    assert contrast_warnings(root) == ["colors.text", "alternate.text"]
+    # ... and light next to a dark default.
+    make(scheme="dark", colors={"text": "#e3e6ee"}, alternate={"text": "#222222"})
+    assert contrast_warnings(root) == []
+
+
+def test_a_backend_without_a_dark_scheme_keeps_its_page(tmp_path):
+    # `scheme: dark` does not darken an Antora page the theme leaves as it is.
+    root = make_guide(tmp_path, "antora", scheme="dark", colors={"text": "#e3e6ee"})
+    assert contrast_warnings(root) == ["colors.text"]
 
 
 def test_mkdocs_palette_and_font_are_replaced(tmp_path):
@@ -771,6 +803,16 @@ def test_gfm_uses_each_font_role_where_it_belongs(tmp_path):
     assert 'h1, h2, h3, h4, h5, h6 { font-family: "The heading",' in css
 
 
+def test_apply_gfm_with_colors_only(tmp_path):
+    root = make_guide(tmp_path, "gfm", colors={"accent": "#b4325a"}, fonts={}, stylesheets=[], pdf={})
+    for path in (root / "theme").iterdir():
+        if path.name != "theme.yaml":
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    out = rendered(root)
+    assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 0
+    assert "#b4325a" in (out / "_assets" / "page.css").read_text()
+
+
 def test_apply_gfm_with_an_empty_theme_changes_nothing(tmp_path):
     root = make_guide(tmp_path, "gfm", colors={}, fonts={}, stylesheets=[], pdf={})
     out = rendered(root)
@@ -824,6 +866,12 @@ def test_mapped_values():
     mapped, _ = theme.map_intent(intent_of("both"), adapter("mkdocs"))
     assert mapped.alternate["accent_hover"] == theme.shade("#ff9e8a", 1.25)     # a dark scheme gets lighter
     assert mapped.alternate["code_background"] == "#2c211e"
+
+
+def test_an_unreadable_band_text_is_left_out():
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())["colors"]
+    mapped, gaps = theme.map_intent(intent_of("both", colors={**raw, "header_text": "#5a4038"}), adapter("gfm"))
+    assert gaps == [] and "band_text" not in mapped.pdf and mapped.pdf["band_background"] == "#2b1d1a"
 
 
 def test_default_scheme_is_used_without_a_scheme_switch():

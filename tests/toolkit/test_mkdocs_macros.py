@@ -161,6 +161,12 @@ def test_theme_without_fonts_keeps_the_font_setting(render_fixture_guide):
     assert "font-family" not in css and "@media print" not in css
 
 
+def test_theme_of_colors_only_has_no_files_to_copy(render_fixture_guide):
+    (render_fixture_guide / "theme").mkdir()
+    env = themed_env(render_fixture_guide, colors={"accent": "#b4325a"}, alternate={}, fonts={}, stylesheets=[], pdf={})
+    assert "#b4325a" in stylesheet(env)
+
+
 def test_theme_with_fonts_only_keeps_the_palette_and_the_print_font(render_fixture_guide):
     env = themed_env(render_fixture_guide, {"palette": {"primary": "red"}, "font": {"text": "Lato"}}, colors={},
                      alternate={}, stylesheets=[])

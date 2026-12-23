@@ -1198,7 +1198,7 @@ def _replace(root: Path, files: dict[str, bytes], guide_text: str) -> None:
 def fill(stage_dir: Path, values: dict[str, str]) -> Stage:
     """Set options the mapping left open in a staged theme. Only those options can be set,
     and again as long as the stage is not applied. A header text color or accent also goes
-    to the PDF, where the mapping had to leave the unreadable one out or would keep it."""
+    to the PDF, when it can be read there: on the title band, or on the white page."""
     staged = load_stage(stage_dir)
     if refused := sorted(set(values) - set(staged.fillable)):
         raise PackError("\n".join(f"{name}: not an option the mapping left open"
@@ -1214,12 +1214,12 @@ def fill(stage_dir: Path, values: dict[str, str]) -> Stage:
     parsed, problems = project_theme.parse(data, adapter, staged.theme_dir)
     if parsed is None:
         raise PackError(_lines(problems))
-    if "header_text" in values:
-        parsed.pdf["band_text"] = parsed.colors["header_text"]
-    if "accent" in values:
-        parsed.pdf.pop("accent", None)
-        if project_theme.contrast(parsed.colors["accent"], "#ffffff") >= project_theme.MIN_CONTRAST:
-            parsed.pdf["accent"] = parsed.colors["accent"]
+    band = parsed.pdf.get("band_background") or parsed.colors.get("header_background") or "#ffffff"
+    for name, key, back in (("header_text", "band_text", band), ("accent", "accent", "#ffffff")):
+        if name in values:
+            parsed.pdf.pop(key, None)
+            if project_theme.contrast(parsed.colors[name], back) >= project_theme.MIN_CONTRAST:
+                parsed.pdf[key] = parsed.colors[name]
     text = project_theme.dump(parsed)
     path.write_bytes(text.encode())
     staged.gaps = [gap for gap in staged.gaps if gap.option not in values]
