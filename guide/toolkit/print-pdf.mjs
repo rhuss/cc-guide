@@ -35,6 +35,10 @@
 // a band with its title when the theme sets a band background. Without that output the
 // print stops with "theme output missing; run make check"; without a theme nothing changes.
 //
+// CC_GUIDE_TITLE_IMAGE=<absolute path> also writes the title page to that PNG file, before
+// a broken link or image can stop the print. Only the theme preview (tools/guide/themepreview.py)
+// sets it; the PDF is the same with and without it.
+//
 // Page detection: --page-heading selects the heading that starts each guide page and
 // --section-heading the navigation section headings. Without them the Antora
 // html-single structure is detected (section = .sect1 > h2, page = .sect2 > h3);
@@ -392,6 +396,36 @@ function themeFaces(theme) {
   return [...faces.values()];
 }
 
+// Load every font file of a theme; returns one line per file that does not load.
+function loadThemeFaces(page, theme) {
+  return page.evaluate(async (faces) => {
+    const timeout = () => new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after 15 s')), 15000));
+    const results = await Promise.allSettled(faces.map((f) => Promise.race([
+      document.fonts.load(`${f.style} ${f.load} 16px "${f.family}"`), timeout()])));
+    return results.map((r, i) => {
+      const name = `${faces[i].family} ${faces[i].style} (${faces[i].file})`;
+      if (r.status === 'rejected') return `${name}: ${r.reason && r.reason.message ? r.reason.message : r.reason}`;
+      return r.value.length ? null : `${name}: no matching @font-face`;
+    }).filter(Boolean);
+  }, themeFaces(theme));
+}
+
+// The title page as a PNG file at the width of the printed page. The viewport is put back:
+// the PDF has its own layout, but nothing else may depend on this image.
+async function writeTitleImage(page, theme, file) {
+  const viewport = page.viewportSize();
+  await page.emulateMedia({ media: 'print' });
+  await page.setViewportSize({ width: 794, height: 1123 });       // A4 at 96 dpi
+  if (theme) await loadThemeFaces(page, theme);
+  await page.evaluate(() => Promise.race([
+    Promise.allSettled(Array.from(document.querySelectorAll('.guide-title-page img')).map((i) => i.decode())),
+    new Promise((done) => setTimeout(done, 15000)),
+  ]));
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator('.guide-title-page').screenshot({ path: file });
+  await page.setViewportSize(viewport);
+}
+
 // Print CSS for a project theme, with the rules of neutralCss for the fonts. stock holds the
 // computed heading and code fonts from before: a theme that sets only the body font leaves
 // them as they are, although `body *` reaches every element.
@@ -504,6 +538,9 @@ async function main() {
     const result = await page.evaluate(transformDocument, {
       meta, pageHeading: opts.pageHeading || null, sectionHeading: opts.sectionHeading || null, hide: opts.hide || null,
     });
+    if (process.env.CC_GUIDE_TITLE_IMAGE && result.pages > 0) {
+      await writeTitleImage(page, theme, resolve(process.env.CC_GUIDE_TITLE_IMAGE));
+    }
     if (result.errors.length) {
       const msg = result.errors.map((e) => `  ${e}`).join('\n');
       if (!opts.allowBrokenLinks || result.pages === 0) throw new Error(`the print document has problems:\n${msg}`);
@@ -544,16 +581,7 @@ async function main() {
       await page.evaluate(() => document.fonts.ready);
     }
     if (theme && themeFaces(theme).length) {
-      const failed = await page.evaluate(async (faces) => {
-        const timeout = () => new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after 15 s')), 15000));
-        const results = await Promise.allSettled(faces.map((f) => Promise.race([
-          document.fonts.load(`${f.style} ${f.load} 16px "${f.family}"`), timeout()])));
-        return results.map((r, i) => {
-          const name = `${faces[i].family} ${faces[i].style} (${faces[i].file})`;
-          if (r.status === 'rejected') return `${name}: ${r.reason && r.reason.message ? r.reason.message : r.reason}`;
-          return r.value.length ? null : `${name}: no matching @font-face`;
-        }).filter(Boolean);
-      }, themeFaces(theme));
+      const failed = await loadThemeFaces(page, theme);
       if (failed.length) throw new Error(`theme fonts failed to load: ${failed.join('; ')}`);
       await page.evaluate(() => document.fonts.ready);
     }

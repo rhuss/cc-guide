@@ -957,3 +957,121 @@ def test_cli_fill(draft, capsys):
     assert themepack.main(["fill", "--stage", str(staged.dir), "accent=#888888"]) == 0
     assert "theme/theme.yaml:colors.accent: warning: contrast 3.5:1" in capsys.readouterr().out
     assert themepack.main(["fill", "--stage", str(staged.dir), "accent"]) == 2
+
+
+# --- the pack check (T031, FR-022) ----------------------------------------------------------------------------
+
+
+def check(folder: Path, build: bool = False) -> list[str]:
+    return [f"{loc}: {msg}" for loc, msg in themepack.check_pack(folder, build)[0]]
+
+
+@pytest.mark.parametrize("name,states", [
+    ("both", {"antora": "native", "mkdocs": "mapped"}), ("low-contrast", {"antora": "native"})])
+def test_valid_packs(name, states):
+    assert themepack.check_pack(PACKS / name) == ([], states)
+
+
+def test_a_drafted_backend_is_reported_with_what_is_missing(packs):
+    folder = packs / "low-contrast"
+    edit(folder / "pack.yaml", lambda d: d["backends"].update(
+        gfm={"contract": 1, "variant": "drafted", "preview": "previews/antora.png"}))
+    assert themepack.check_pack(folder) == ([], {"antora": "native", "gfm": "drafted (missing: accent)"})
+    edit(folder / "pack.yaml", lambda d: d["backends"]["gfm"].update(variant="mapped"))
+    assert check(folder) == ["pack.yaml:backends.gfm.variant: mapped, but the mapping leaves options unset: "
+                             "accent (contrast 2.2:1 on page_background)"]
+
+
+def test_drafted_without_a_gap(packs):
+    edit(packs / "both" / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
+    assert check(packs / "both") == [
+        "pack.yaml:backends.mkdocs.variant: drafted, but the mapping sets every option; declare it mapped"]
+
+
+def test_a_script_and_a_template_fail(packs):
+    (packs / "both" / "build.sh").write_text("")
+    (packs / "both" / "variants" / "antora" / "head.hbs").write_text("")
+    message = "file type not allowed in a theme"
+    assert check(packs / "both") == [f"build.sh: {message}", f"variants/antora/head.hbs: {message}"]
+
+
+def test_a_font_without_a_license_fails(packs):
+    (packs / "both" / "fonts" / "Karla-OFL.txt").unlink()
+    out = check(packs / "both")
+    assert "fonts/Karla-VF.woff2: font Karla-VF.woff2 has no license file" in out
+    edit(packs / "antora-only" / "intent.yaml", lambda d: d["fonts"]["body"].pop("license"))
+    assert check(packs / "antora-only") == ["intent.yaml:fonts.body.license: font Karla has no license file"]
+
+
+def test_native_without_a_variant(packs):
+    shutil.rmtree(packs / "both" / "variants" / "antora")
+    assert check(packs / "both") == [
+        "pack.yaml:backends.antora.variant: native, but variants/antora/theme.yaml is missing"]
+
+
+def test_another_contract_and_an_unknown_backend(packs):
+    edit(packs / "both" / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(contract=2))
+    edit(packs / "both" / "pack.yaml", lambda d: d["backends"].update(
+        hugo={"contract": 1, "variant": "mapped", "preview": "previews/antora.png"}))
+    assert check(packs / "both") == [
+        "pack.yaml:backends.mkdocs.contract: the mkdocs adapter has theme contract 1 (got 2)",
+        "pack.yaml:backends.hugo: no adapter for hugo in this plugin, or one without themes"]
+
+
+def test_references_and_code_in_a_variant(packs):
+    folder = packs / "both" / "variants" / "antora"
+    (folder / "extra.css").write_text('a { background: url("https://x/y.png"); }\n')
+    (folder / "ok.css").write_text("@font-face { src: url(fonts/Karla-VF.woff2); }\n")      # a shared font
+    (folder / "x.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+    assert sorted(check(packs / "both")) == [
+        "variants/antora/extra.css: reference to https://x/y.png; only files inside theme/ are allowed",
+        "variants/antora/x.svg: <script> is not allowed in an SVG file"]
+
+
+def test_a_variant_option_the_adapter_lacks(packs):
+    path = packs / "both" / "variants" / "antora" / "theme.yaml"
+    edit(path, lambda d: d["colors"].update(code_background="#eeeeee"))
+    assert check(packs / "both") == [
+        "variants/antora/theme.yaml:colors.code_background: not a theme option of the antora adapter"]
+
+
+def test_missing_preview_wrong_name_and_no_directory(packs, tmp_path):
+    (packs / "both" / "previews" / "mkdocs.png").unlink()
+    assert check(packs / "both") == ["pack.yaml:backends.mkdocs.preview: file not found: previews/mkdocs.png"]
+    (packs / "antora-only").rename(packs / "other")
+    assert check(packs / "other") == ["pack.yaml:name: must equal the directory name other (got antora-only)"]
+    assert check(tmp_path / "none")[0].endswith("none: not a directory")
+
+
+def test_links_in_a_pack_fail(packs):
+    (packs / "both" / "more.css").symlink_to("/etc/hosts")
+    assert check(packs / "both") == ["more.css: links are not allowed in a theme"]
+
+
+def test_check_builds_native_and_mapped_backends_only(packs, monkeypatch):
+    import themepreview
+    folder, built = packs / "both", []
+    edit(folder / "intent.yaml", lambda d: d["alternate"].update(text="#443322"))
+    edit(folder / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
+    edit(folder / "pack.yaml", lambda d: d["backends"].update(
+        gfm={"contract": 1, "variant": "mapped", "preview": "previews/antora.png"}))
+    real = themepreview._run
+
+    def run(command, cwd, env):
+        if command[0] != "make":
+            return real(command, cwd, env)
+        guide = guidecfg.load_guide(cwd)
+        assert guidecfg.validate(cwd)[0] == [] and guide.theme.pack == "both"
+        built.append(guide.format)
+        return (2, "boom") if guide.format == "gfm" else (0, "")
+    monkeypatch.setattr(themepreview, "_run", run)
+    assert check(folder, build=True) == ["pack.yaml:backends.gfm: the sample guide does not build:\nboom"]
+    assert built == ["antora", "gfm"]
+
+
+def test_cli_check(packs, capsys):
+    assert themepack.main(["check", str(packs / "both")]) == 0
+    assert capsys.readouterr().out == "antora: native\nmkdocs: mapped\n"
+    (packs / "both" / "x.js").write_text("")
+    assert themepack.main(["check", str(packs / "both")]) == 1
+    assert capsys.readouterr().err == "x.js: file type not allowed in a theme\n"

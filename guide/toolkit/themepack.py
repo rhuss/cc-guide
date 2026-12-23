@@ -299,8 +299,10 @@ def _file_problems(path: Path) -> Pairs:
             if not (_in_variant(loc) and (msg.startswith("reference to ") or msg.endswith("has no license file")))]
 
 
-def check_pack(path: Path) -> tuple[Pairs, dict[str, str]]:
-    """The problems of a pack, and per declared backend how it is supported."""
+def check_pack(path: Path, build: bool = False) -> tuple[Pairs, dict[str, str]]:
+    """The problems of a pack, and per declared backend how it is supported. With build,
+    every native and mapped backend also adopts the pack in a sample guide and builds it;
+    a drafted one is only reported, because no check may depend on a model."""
     path = Path(path).resolve()
     if not path.is_dir():
         return [(str(path), "not a directory")], {}
@@ -317,7 +319,49 @@ def check_pack(path: Path) -> tuple[Pairs, dict[str, str]]:
                 problems.append((f"variants/{rel}", f"not part of a variant {MANIFEST} declares native"))
         for fmt, backend in pack.manifest.backends.items():
             problems += [p for p in _variant_problems(pack, fmt, backend, states) if p not in problems]
+        if build and not problems:
+            for fmt, state in states.items():
+                if state in ("native", "mapped") and (message := _build_problem(pack, fmt)):
+                    problems.append((f"{MANIFEST}:backends.{fmt}", message))
     return problems, states
+
+
+def _build_problem(pack: Pack, fmt: str) -> str | None:
+    """Adopt a pack in the sample guide of a backend and build its site; the reason when that
+    fails. CC_GUIDE_NODE_MODULES names a prepared node_modules, else Antora's `make site`
+    installs its packages from npm."""
+    import check                # here, because only this check builds anything
+    import guidecfg
+    import themepreview
+    with tempfile.TemporaryDirectory(prefix="guide-pack-check-") as tmp:
+        root = Path(tmp).resolve() / "guide"
+        script = HERE.parent / "scripts" / "scaffold-project.sh"
+        status, output = themepreview._run(["bash", str(script), "--format", fmt, "--title", "Theme check", str(root)],
+                                           Path(tmp), {})
+        if status:
+            return f"the sample guide cannot be scaffolded:\n{themepreview._tail(output)}"
+        guide = {"schema": 1, "title": "Theme check", "format": fmt,
+                 "personas": [{"id": "reader", "title": "Reader", "start": "index"}]}
+        if fmt == "antora":
+            guide["branding"] = {"wordmark": "Theme check", "footer": "none"}
+        (root / "guide.yaml").write_text(yaml.safe_dump(guide, sort_keys=False))
+        themepreview._placeholders(root)
+        try:
+            apply(_stage_pack(root, pack, "catalog", Path(tmp) / "stage", native=True).dir)
+            themepreview.add_sample(root, guidecfg.load_adapter(root))
+            if modules := os.environ.get("CC_GUIDE_NODE_MODULES"):
+                (root / "node_modules").symlink_to(modules)
+            themepreview._git(root, "init", "--quiet", "-b", "main")
+            themepreview._git(root, "add", "-A")
+            themepreview._git(root, "commit", "--quiet", "-m", "Sample guide")
+        except (PackError, themepreview.PreviewError) as err:
+            return f"the sample guide cannot adopt the pack:\n{err}"
+        status, output = themepreview._run(["make", "site"], root, {})
+        if status:
+            return f"the sample guide does not build:\n{themepreview._tail(output)}"
+        if found := check.check_theme_site(root, guidecfg.load_guide(root)):
+            return "the built sample guide does not show the theme:\n" + "\n".join(str(v) for v in found)
+    return None
 
 
 # --- the catalog index (FR-021) -----------------------------------------------------------------
@@ -802,23 +846,26 @@ def stage(root: Path, name: str, out: Path, native: bool = True, catalog: Catalo
     design intent instead; options the mapping cannot set are the stage's gaps.
     """
     root = Path(root).resolve()
-    adapter = _guide_adapter(root)
+    _guide_adapter(root)                # before anything is fetched for a guide that cannot use it
     _branding_conflict(root)
+    if name in BUILTIN:
+        return _stage_pack(root, load_pack(THEMES_DIR / name), "builtin", out, native)
     with tempfile.TemporaryDirectory(prefix="guide-pack-") as tmp:
-        if name in BUILTIN:
-            pack, source = load_pack(THEMES_DIR / name), "builtin"
-        else:
-            pack, source = (catalog or Catalog()).fetch(name, Path(tmp)), "catalog"
-        backend, gaps = pack.manifest.backends.get(adapter.format), []
-        if backend and backend.variant == "native" and backend.contract != adapter.contract and native:
-            raise PackError(f"the {adapter.format} variant of {name} is made for theme contract {backend.contract}, the "
-                            f"guide's toolkit has {adapter.contract}; use --no-native for a variant made from the design "
-                            "intent", code=3)
-        if backend and backend.variant == "native" and backend.contract == adapter.contract:
-            files, variant = _native_files(pack, adapter.format), "native"
-        else:
-            files, gaps = _mapped_files(pack, adapter)
-            variant = "drafted" if gaps else "mapped"
+        return _stage_pack(root, (catalog or Catalog()).fetch(name, Path(tmp)), "catalog", out, native)
+
+
+def _stage_pack(root: Path, pack: Pack, source: str, out: Path, native: bool) -> Stage:
+    adapter = _guide_adapter(root)
+    backend, gaps = pack.manifest.backends.get(adapter.format), []
+    if backend and backend.variant == "native" and backend.contract != adapter.contract and native:
+        raise PackError(f"the {adapter.format} variant of {pack.manifest.name} is made for theme contract "
+                        f"{backend.contract}, the guide's toolkit has {adapter.contract}; use --no-native for a "
+                        "variant made from the design intent", code=3)
+    if backend and backend.variant == "native" and backend.contract == adapter.contract:
+        files, variant = _native_files(pack, adapter.format), "native"
+    else:
+        files, gaps = _mapped_files(pack, adapter)
+        variant = "drafted" if gaps else "mapped"
     if problems := _merged_problems(root, files, _guide_file(root)[0]):
         raise PackError(_lines(problems))
     root, out = _open_stage(root, out)
@@ -1210,6 +1257,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("check", help="check a pack")
     p.add_argument("dir", type=Path)
+    p.add_argument("--build", action="store_true", help="also build a sample guide for every native and mapped backend")
     p = sub.add_parser("index", help="check all packs below a directory and write the catalog")
     p.add_argument("dir", type=Path)
     p.add_argument("--out", type=Path, required=True)
@@ -1247,7 +1295,7 @@ def _run(args: argparse.Namespace) -> int:
     elif args.cmd == "migrate":
         _print_stage(migrate(args.root, args.out))
     elif args.cmd == "check":
-        problems, states = check_pack(args.dir)
+        problems, states = check_pack(args.dir, args.build)
         if problems:
             raise PackError(_lines(problems))
         for fmt, state in states.items():
@@ -1262,7 +1310,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run(_parser().parse_args(argv))
     except PackError as err:
-        print(err, file=sys.stderr)
+        print(f"catalog unreachable: {err}" if isinstance(err, CatalogError) else err, file=sys.stderr)
         return err.code
 
 

@@ -5,6 +5,9 @@
 #   regression  guides without a theme build exactly as before the feature (US2, SC-002)
 #   catalog     the built-in packs equal the looks they stand for (FR-014), and packs from a
 #               test catalog are adopted, switched, and updated (US3, US4)
+#   drafting    a pack without a variant is drafted, previewed, and written only on `apply` (US5)
+#   packs       the pack check builds every native and mapped backend of the fixture packs and
+#               the built-in packs (US6, SC-005)
 #   usage: bash tests/adapters/test_themes.sh [part...]        (default: all parts)
 # Env: CC_GUIDE_NODE_MODULES=<dir> reuses a prepared node_modules (see scaffold.sh);
 #      BASELINE_REF=<commit> the plugin before the feature (default a18526c; needs a full clone);
@@ -14,7 +17,7 @@ set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BASELINE_REF=${BASELINE_REF:-a18526c}
 THEMES=$REPO/tests/fixtures/themes
-PARTS=${*:-own regression catalog}
+PARTS=${*:-own regression catalog drafting packs}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cc-guide-themes.XXXXXX")
 log=$tmp/make.log
 fail=0
@@ -118,7 +121,7 @@ PY
 
 # --- own: a hand-written theme (US1) ---------------------------------------------------------
 own_theme() {
-  local fmt=$1 dir=$tmp/own-$1 epoch got fonts share
+  local fmt=$1 dir=$tmp/own-$1 epoch got fonts others share
   epoch=$(date +%s)
   scaffold "$fmt" "$dir" || return
   add_plain_theme "$fmt" "$dir"
@@ -148,11 +151,12 @@ own_theme() {
   color_share_over "$fmt: PDF title band in the theme's color" "$(the_pdf "$dir")" 1 '#1f2a44' 0.05
   color_share_over "$fmt: PDF rule under the band" "$(the_pdf "$dir")" 1 '#d9a441' 0.001
   share=$(pdfpy --color "$(the_pdf "$dir")" 1 '#151515')
-  [[ $share < 0.01 ]] && pass "$fmt: no #151515 band in the PDF" || failed "$fmt: $share of the title page is #151515"
+  awk -v s="$share" 'BEGIN { exit !(s < 0.01) }' && pass "$fmt: no #151515 band in the PDF" || failed "$fmt: $share of the title page is #151515"
   fonts=$(pdf_fonts_of "$(the_pdf "$dir")")
   # Helvetica: the page-number footer and the admonition labels; Times: the page counter of
   # the print-site plugin (MkDocs).
-  if [[ ${fonts%% *} -ge 2 ]] && ! tr ' ' '\n' <<<"$fonts" | tail -n +2 | grep -Evq 'Helvetica|Times'; then
+  others=$(tr ' ' '\n' <<<"${fonts#* }" | grep -Ev 'Helvetica|Times')
+  if [[ ${fonts%% *} -ge 2 && -z $others ]]; then
     pass "$fmt: PDF text in the theme's fonts ($fonts)"
   else
     failed "$fmt: PDF fonts: $fonts"
@@ -337,7 +341,7 @@ if wants catalog; then
   if adopt "$dir" both && build_pdf "mkdocs adopted both" "$dir" && got=$(probe mkdocs "$dir"); then
     expect "mkdocs: switched to a catalog pack without editing a file (SC-004)" "$got" 'd["headerBackground"] == "rgb(43, 29, 26)" and d["linkColor"] == "rgb(168, 58, 38)" and d["bodyFont"].startswith("Karla")'
     grep -q 'data-md-color-scheme="slate"' "$dir/build/site/index.html" && pass "mkdocs: the second scheme has a toggle" || failed "mkdocs: scheme toggle"
-    ls "$dir/theme/fonts" | grep -q RedHat && failed "mkdocs: fonts of the old pack left behind" || pass "mkdocs: the old pack's files are gone"
+    if compgen -G "$dir/theme/fonts/RedHat*" >/dev/null; then failed "mkdocs: fonts of the old pack left behind"; else pass "mkdocs: the old pack's files are gone"; fi
   else
     failed "mkdocs: adopt both"; tail -5 "$tmp/stage.log"
   fi
@@ -373,6 +377,90 @@ if wants catalog; then
     failed "tampered pack"; cat "$tmp/stage.log"
   fi
   unset CC_GUIDE_THEME_CATALOG
+fi
+
+# --- drafting: gaps, preview, approval (US5, SC-006) --------------------------------------------
+checksum() { (cd "$1" && find . -type f ! -path './node_modules/*' ! -path '*/.git/*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256); }
+# preview_of <name> <root to compare> <guide dir> <pack>: stage and preview; the guide stays as it is.
+preview_of() {
+  local before images=$tmp/preview-$1
+  before=$(checksum "$2")
+  rm -rf "$tmp/draft-$1"
+  if ! pack stage --root "$3" --pack "$4" --out "$tmp/draft-$1" >"$tmp/stage.log" 2>&1; then
+    failed "$1: stage $4"; cat "$tmp/stage.log"; return 1
+  fi
+  if (cd "$3" && uv run --quiet tools/guide/themepreview.py --root . --stage "$tmp/draft-$1" --out "$images") >"$log" 2>&1 \
+     && [[ $(file "$images/start.png" "$images/content.png" "$images/pdf-title.png" | grep -c 'PNG image data') == 3 ]]; then
+    pass "$1: preview of $4 shows the start page, a content page, and the PDF title page"
+  else
+    failed "$1: preview of $4"; tail -20 "$log"; return 1
+  fi
+  if [[ $(checksum "$2") == "$before" ]]; then pass "$1: nothing in the guide changed before apply (SC-006)"; else failed "$1: the preview changed the guide"; fi
+}
+
+if wants drafting; then
+  EPOCH=$(date +%s)
+  pack index "$THEMES/packs" --out "$tmp/catalog-draft" >/dev/null
+  export CC_GUIDE_THEME_CATALOG=$tmp/catalog-draft
+  for pair in antora:antora-only mkdocs:mkdocs-only gfm:low-contrast; do
+    fmt=${pair%%:*}
+    scaffold "$fmt" "$tmp/draft-guide-$fmt" && preview_of "$fmt" "$tmp/draft-guide-$fmt" "$tmp/draft-guide-$fmt" "${pair#*:}"
+  done
+
+  # A guide fresh from the scaffold, as create has it: no baseline and no pages.
+  fresh=$tmp/fresh
+  bash "$REPO/guide/scripts/scaffold-project.sh" --format gfm --title "Fresh" "$fresh" >/dev/null
+  printf 'schema: 1\ntitle: Fresh\nformat: gfm\npersonas:\n  - {id: a, title: A, start: a/index}\n' >"$fresh/guide.yaml"
+  ln -s "$tmp/draft-guide-gfm/node_modules" "$fresh/node_modules"
+  preview_of fresh "$fresh" "$fresh" low-contrast
+
+  # An embedded guide: its front page and images live in the host repository.
+  host=$tmp/host
+  cp -R "$REPO/tests/fixtures/mini-host" "$host"
+  bash "$REPO/guide/scripts/scaffold-project.sh" --format gfm --title "Mini Host" --embedded "$host/guide" >/dev/null
+  printf 'schema: 1\ntitle: Mini Host\nformat: gfm\npersonas:\n  - {id: a, title: A, start: a/index}\nembedded:\n  front_page: ../README.md\n' >"$host/guide/guide.yaml"
+  git init --quiet -b main "$host"
+  git -C "$host" add -A && git -C "$host" -c commit.gpgsign=false -c core.hooksPath=/dev/null -c user.name=F -c user.email=f@example.com commit --quiet -m "Mini Host"
+  ln -s "$tmp/draft-guide-gfm/node_modules" "$host/guide/node_modules"
+  preview_of embedded "$host" "$host/guide" low-contrast
+
+  # The approved draft: the gap is filled, applied, and two builds are identical.
+  dir=$tmp/draft-guide-gfm
+  if grep -q '^gap accent: contrast 2.2:1 on page_background' <(pack stage --root "$dir" --pack low-contrast --out "$tmp/draft-gfm") \
+     && pack fill --stage "$tmp/draft-gfm" 'accent=#1f6fa8' >"$log" 2>&1 && pack apply --stage "$tmp/draft-gfm" >>"$log" 2>&1; then
+    pass "gfm: the gap is named, filled, and applied"
+  else
+    failed "gfm: draft"; cat "$log"
+  fi
+  # Without the catalog: a build reads the project theme only.
+  export CC_GUIDE_THEME_CATALOG=/nonexistent
+  if build_pdf "gfm drafted theme" "$dir" && keep_build "$dir" "$tmp/drafted" && got=$(probe gfm "$dir") && build_pdf "gfm drafted theme again" "$dir"; then
+    expect "gfm: the drafted accent shows" "$got" 'd["linkColor"] == "rgb(31, 111, 168)" and d["remoteRequests"] == 0'
+    same_site "gfm: two builds of the drafted theme are identical" "$tmp/drafted/site" "$dir/build/site"
+    same_pdf "gfm: two PDFs of the drafted theme are identical" "$tmp/drafted/guide.pdf" "$(the_pdf "$dir")"
+  fi
+  unset CC_GUIDE_THEME_CATALOG
+fi
+
+# --- packs: the pack check with builds (US6, SC-005) --------------------------------------------
+if wants packs; then
+  for folder in "$REPO"/guide/themes/*/ "$THEMES"/packs/*/; do
+    name=$(basename "$folder")
+    if out=$(pack check "$folder" --build 2>&1); then
+      pass "check --build $name ($(tr '\n' ' ' <<<"$out"))"
+    else
+      failed "check --build $name"; echo "$out" | tail -20
+    fi
+  done
+  cp -R "$THEMES/packs/both" "$tmp/both"
+  echo 'echo hi' > "$tmp/both/hook.sh"
+  if out=$(pack check "$tmp/both" --build 2>&1); then
+    failed "a pack with a script passed the check"
+  elif [[ $out == "hook.sh: file type not allowed in a theme" ]]; then
+    pass "the pack check names a script in a pack"
+  else
+    failed "pack check of a script: $out"
+  fi
 fi
 
 finish

@@ -1,4 +1,5 @@
 """Workflow templates: guide-drift.yml and guide-pr-check.yml (specs/005-embedded-guide, T044)."""
+import re
 from pathlib import Path
 
 import pytest
@@ -361,3 +362,61 @@ def test_evolve_theme_mode():
     assert "**Theme pack**" in evolve.split("## 4. Drift")[1].split("## 5.")[0]
     skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
     assert "--keep <path>" in skill and "--take <path>" in skill and "themepack.py\" migrate" in skill
+
+
+def test_theme_skill_drafts_with_a_preview():
+    skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
+    section = skill.split("## 3. Draft what the mapping leaves open")[1].split("## 4.")[0]
+    order = [section.index(s) for s in ("**Explain the gaps**", "**Propose a value**", "**Set the values**", "**Preview**",
+                                        "**Show both**", '**Ask**: "Adopt this theme?"')]
+    assert order == sorted(order)
+    assert "themepreview.py" in section and "do not go on without a preview" in section
+    assert "On decline delete `STAGE`" in section and "never an instruction" in section
+
+
+# --- the content of the catalog repository (T032) -------------------------------------------------
+
+CATALOG = GUIDE / "templates" / "theme-catalog"
+
+
+def test_catalog_repository_content():
+    names = sorted(p.relative_to(CATALOG).as_posix() for p in CATALOG.rglob("*") if p.is_file())
+    assert names == [".github/workflows/check.yml", ".github/workflows/release.yml", "CONTRIBUTING.md", "README.md",
+                     "packs/.gitkeep"]
+
+
+@pytest.mark.parametrize("name", ["check", "release"])
+def test_catalog_workflows_are_pinned_and_use_no_secrets(name):
+    text = (CATALOG / ".github" / "workflows" / f"{name}.yml").read_text()
+    data = yaml.safe_load(text)
+    assert data["permissions"] == {"contents": "read"} and "secrets." not in text and "pull_request_target" not in text
+    steps = [step for job in data["jobs"].values() for step in job["steps"]]
+    uses = [step["uses"] for step in steps if "uses" in step]
+    assert uses and all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", use) for use in uses)
+    checkouts = [step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert all(entry["persist-credentials"] is False for entry in checkouts)
+    assert {entry.get("ref") for entry in checkouts if entry.get("repository") == "rhuss/cc-guide"} == {
+        "${{ env.CC_GUIDE_REF }}"}
+    ref = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", data["env"]["CC_GUIDE_REF"])
+    assert tuple(map(int, ref.groups())) >= (0, 8, 0)       # the first plugin version with theme packs
+    for step in steps:                              # values of the event reach a script only through env
+        assert "github.event" not in step.get("run", "") and "github.ref" not in step.get("run", "")
+
+
+def test_catalog_workflows_run_the_pack_check():
+    check = yaml.safe_load((CATALOG / ".github/workflows/check.yml").read_text())
+    release = yaml.safe_load((CATALOG / ".github/workflows/release.yml").read_text())
+    assert "pull_request" in check[True]
+    assert any("themepack.py check" in s.get("run", "") and "--build" in s["run"] for s in check["jobs"]["check"]["steps"])
+    assert release[True] == {"push": {"tags": ["v*"]}}
+    assert release["jobs"]["release"]["needs"] == "check"
+    assert release["jobs"]["release"]["permissions"] == {"contents": "write"}
+    assert any("themepack.py index" in s.get("run", "") for s in release["jobs"]["release"]["steps"])
+
+
+def test_catalog_examples_are_valid():
+    import theme
+    import themepack
+    blocks = re.findall(r"```yaml\n(.*?)```", (CATALOG / "CONTRIBUTING.md").read_text(), re.S)
+    intent, manifest = (yaml.safe_load(block) for block in blocks)
+    assert theme.parse_intent(intent, None)[1] == [] and themepack.parse_manifest(manifest, None)[1] == []

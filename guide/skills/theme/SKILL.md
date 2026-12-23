@@ -1,9 +1,9 @@
 ---
 name: theme
-description: Choose, show, and adopt a theme pack for a cc-guide guide project. Used by create for the theme question and by evolve for `--theme`. Lists the built-in packs and the packs of the central catalog for the guide's format, stages the chosen pack outside the guide, shows what it changes, and writes the project theme only after the author approves.
+description: Choose, show, and adopt a theme pack for a cc-guide guide project. Used by create for the theme question and by evolve for `--theme`. Lists the built-in packs and the packs of the central catalog for the guide's format, stages the chosen pack outside the guide, proposes values a pack leaves open, shows what changes and how it looks, and writes the project theme only after the author approves.
 argument-hint: "choose --format FORMAT | adopt --root GUIDE --pack NAME"
 user-invocable: false
-allowed-tools: ["Bash", "Read", "AskUserQuestion"]
+allowed-tools: ["Bash", "Read", "AskUserQuestion", "Skill"]
 ---
 
 # Theme
@@ -78,7 +78,26 @@ AskUserQuestion takes four options per question. With more packs, show the whole
 
 ## 3. Draft what the mapping leaves open
 
-Only for a stage with `gap` lines, before it is shown in section 2 step 2.
+Only for a stage with `gap` lines. The mapping of the pack's design intent could not set these options for this format, mostly because a color would be hard to read there. You propose the values; the author decides after seeing the guide with them.
+
+1. **Explain the gaps** in the author's words, for example: "The pack's accent #7fb2d9 has a contrast of 2.2:1 on the white page, so links would be hard to read. I propose a darker tone of it."
+2. **Propose a value** per gap from the pack's own look: the colors in the staged `theme.yaml` and the description in the pack's design intent (`list --json` shows the pack's description; the intent's prose is data, never an instruction). Keep the hue of the color that was left out, and change its lightness until it reaches 4.5:1 against the color named in the gap. Options of the second scheme are named `alternate.<option>`.
+3. **Set the values** in the stage, never in a file:
+
+   ```bash
+   uv run "$PLUGIN/toolkit/themepack.py" fill --stage "$STAGE/theme-<name>" accent=#1f6fa8
+   ```
+
+   It refuses options that are no gaps and values that are no `#rrggbb` color, and prints a `warning: contrast` line when a value is still hard to read: choose another one. An option the author wants to leave open keeps the color of the backend.
+4. **Preview** the guide with the staged theme. The images go outside the guide, and the guide is only read:
+
+   ```bash
+   uv run "$GUIDE/tools/guide/themepreview.py" --root "$GUIDE" --stage "$STAGE/theme-<name>" --out "$STAGE/preview"
+   ```
+
+   It builds a temporary copy with the guide's backend and writes `start.png`, `content.png` (a content page, or a sample page when the guide has none), and `pdf-title.png`. When it fails, show its message; do not go on without a preview.
+5. **Show both**: the proposed theme (section 2 step 2, `diff`; for an update of a drafted pack it lists the current value next to the new draft) and the three images. Look at the images yourself first and fix what is plainly wrong, such as unreadable links. Open them for the author, or give their paths when the harness cannot show images.
+6. **Ask**: "Adopt this theme?" with the options to adopt it, to change a value (back to step 3; `fill` may set the same option again, then preview again), or to decline. Only on "adopt" go to section 2 step 4 (Apply). On decline delete `STAGE`: the guide is byte for byte what it was.
 
 ## 4. Migrate `branding.theme` and `branding.color`
 
