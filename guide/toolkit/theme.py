@@ -33,6 +33,7 @@ import math
 import os
 import posixpath
 import re
+import reprlib
 import shutil
 import subprocess
 import sys
@@ -132,6 +133,7 @@ class Gap:
     """An option the mapping of a design intent cannot set, and why."""
     option: str                     # "alternate.<option>" for the second scheme
     reason: str
+    value: str = ""                 # the pack's color that was left out
 
 
 @dataclass
@@ -170,11 +172,25 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def printable(text: str) -> str:
+    """Text for a terminal or a log: control characters, which untrusted files may hold,
+    are shown as escapes."""
+    return "".join(c if c.isprintable() or c == "\t" else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
+_SHORT = reprlib.Repr()                 # never expands what YAML aliases repeat
+_SHORT.maxlevel, _SHORT.maxlist, _SHORT.maxtuple, _SHORT.maxdict = 2, 4, 4, 4
+
+
 def _got(value: Any) -> str:
     """A value for a message, on one line."""
     if value is None:
         return "null"
-    text = " ".join(str(value).split())
+    try:
+        text = _SHORT.repr(value) if isinstance(value, (dict, list, tuple, set)) else str(value)
+    except ValueError:                  # Python prints no integer of more than 4300 digits
+        return "a number"
+    text = printable(" ".join(text.split()))
     return text if len(text) <= 120 else text[:117] + "..."
 
 
@@ -187,7 +203,7 @@ class _Parser:
         self.problems: Pairs = []
 
     def add(self, key: str, message: str) -> None:
-        self.problems.append((f"{self.where}:{key}" if key else self.where, message))
+        self.problems.append((printable(f"{self.where}:{key}" if key else self.where), message))
 
     def mapping(self, value: Any, key: str, known: tuple[str, ...] | None = None) -> dict:
         """value as a mapping; missing values are {}, unknown keys are problems."""
@@ -285,9 +301,10 @@ class _Parser:
             loc = f"{key}.files[{i}]"
             if isinstance(raw, str):    # a bare path or URL: name the real problem first
                 self.path(raw, loc, tuple(FONT_FORMATS), font=True)
-            raw = self.mapping(raw, loc, ("file", "weight", "style"))
-            if not raw:
+            if not isinstance(raw, dict) or not raw:
+                self.add(loc, "must be a mapping with file and weight")
                 continue
+            raw = self.mapping(raw, loc, ("file", "weight", "style"))
             path = self.path(raw.get("file"), f"{loc}.file", tuple(FONT_FORMATS), font=True)
             weight, style = raw.get("weight"), raw.get("style", "normal")
             span = [weight, weight] if _is_int(weight) else weight
@@ -418,6 +435,12 @@ REF_FUNCTIONS = ("url", "src", "image-set", "-webkit-image-set")    # a string i
 # Functions that put a value from elsewhere into one of them, so its target is unknown.
 DYNAMIC_FUNCTIONS = ("var", "env", "attr", "if", "inherit", "random-item")
 HEX = "0123456789abcdefABCDEF"
+NUMBER_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+MAX_NESTING = 100
+# The non-ASCII characters that may be part of a name. Older browsers take every one, newer
+# ones only these, so any other outside a string or comment cannot be read reliably.
+NAME_CHARS_RE = re.compile("[\u00b7\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u037d\u037f-\u1fff\u200c\u200d\u203f\u2040"
+                           "\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd\U00010000-\U0010ffff]")
 
 
 class _Css:
@@ -474,6 +497,8 @@ class _Css:
         while self.peek():
             ch = self.peek()
             if self.name_start(ch) or ch.isascii() and ch.isdigit() or ch == "-":
+                if not ch.isascii() and not NAME_CHARS_RE.match(ch):
+                    self.fail(f"U+{ord(ch):04X} outside a string")
                 out += ch
                 self.i += 1
             elif self.valid_escape():
@@ -546,6 +571,7 @@ class _Css:
 
     def scan(self) -> list[tuple[str, str]]:
         open_blocks: list[str] = []                      # function names, "(", "[", "{"
+        referring = 0                                    # how many of them take a reference
         importing = False                                # between @import and its target
         closers = {")": lambda top: top not in ("[", "{"), "]": lambda top: top == "[", "}": lambda top: top == "{"}
 
@@ -554,6 +580,13 @@ class _Css:
             self.refs.append(("import" if importing else "url", target))
             importing = False
 
+        def enter(block: str) -> None:
+            nonlocal referring
+            if len(open_blocks) >= MAX_NESTING:          # also for what is not strict: nothing sane does it
+                raise ValueError(f"more than {MAX_NESTING} nested blocks")
+            open_blocks.append(block)
+            referring += block in REF_FUNCTIONS
+
         while ch := self.peek():
             if ch == "/" and self.peek(1) == "*":
                 end = self.text.find("*/", self.i + 2)
@@ -561,9 +594,11 @@ class _Css:
                     self.fail("unterminated comment")
                     break
                 self.i = end + 2
+            elif self.text.startswith("<!--", self.i):   # one token: what follows starts anew
+                self.i += 4
             elif ch in "\"'":
                 value = self.string()
-                if importing or (any(b in REF_FUNCTIONS for b in open_blocks) and open_blocks[-1] != "type"):
+                if importing or (referring and open_blocks[-1] != "type"):
                     add(value)
             elif ch == "@":
                 self.i += 1
@@ -577,9 +612,7 @@ class _Css:
                 self.i += 1
                 self.name()
             elif ch.isascii() and ch.isdigit():
-                self.i += 1
-                while self.peek() and (self.peek().isascii() and self.peek().isdigit() or self.peek() == "."):
-                    self.i += 1
+                self.i = NUMBER_RE.match(self.text, self.i).end()
                 if self.ident_starts():                  # the unit; `1url(` is no url()
                     self.name()
             elif self.ident_starts():
@@ -595,19 +628,18 @@ class _Css:
                             add(target)
                         continue
                     self.i = start
-                if any(b in REF_FUNCTIONS for b in open_blocks) and (name in DYNAMIC_FUNCTIONS
-                                                                     or name.startswith("--")):
+                if referring and (name in DYNAMIC_FUNCTIONS or name.startswith("--")):
                     add(f"{name}()")
-                open_blocks.append(name)
+                enter(name)
             else:
                 self.i += 1
                 if ch in "([{":
                     if ch == "{" and not open_blocks:
                         importing = False
-                    open_blocks.append(ch)
+                    enter(ch)
                 elif ch in closers:
                     if open_blocks and closers[ch](open_blocks[-1]):
-                        open_blocks.pop()
+                        referring -= open_blocks.pop() in REF_FUNCTIONS
                 elif ch == ";" and not open_blocks:
                     importing = False
         return self.refs
@@ -695,7 +727,9 @@ def svg_problems(path: Path, base: Path) -> list[str]:
         if name.lower() in ("script", "foreignobject") or space == XHTML:
             out.append(f"<{name}> is not allowed in an SVG file")
             continue
-        if name.lower() == "style":
+        if name.lower() == "style" and len(element):    # browsers read its own text only
+            out.append(f"<{name}> with elements in it is not allowed in an SVG file")
+        elif name.lower() == "style":
             out += _css_problems("".join(element.itertext()), holder, base, svg=True)
         for raw, value in element.attrib.items():
             attr = _local(raw)[1]
@@ -707,8 +741,9 @@ def svg_problems(path: Path, base: Path) -> list[str]:
                     out.append(p)
             elif attr == "attributeName" and value.strip().rpartition(":")[2].lower() == "href":
                 out.append(f"<{name}> of {_got(value.strip())} is not allowed in an SVG file")
-            else:
-                out += _css_problems(value, holder, base, svg=True, strict=attr == "style")
+            else:                       # an animation's values are a list, each read on its own
+                for part in value.split(";") if attr == "values" else [value]:
+                    out += _css_problems(part, holder, base, svg=True, strict=attr == "style")
     return out
 
 
@@ -734,7 +769,7 @@ def check_files(base: Path, prefix: str) -> Pairs:
     out: Pairs = []
 
     def add(rel: str, message: str) -> None:
-        out.append((f"{prefix}/{rel}" if prefix else rel, message))
+        out.append((printable(f"{prefix}/{rel}" if prefix else rel), message))
 
     for rel in links:
         add(rel, LINKS_MSG)
@@ -856,7 +891,7 @@ def _load(root: Path, adapter: AdapterTheme) -> tuple[Theme | None, Pairs]:
     base = Path(root) / THEME_DIR
     try:
         data = yaml.safe_load((base / "theme.yaml").read_text(encoding="utf-8"))
-    except (OSError, ValueError, yaml.YAMLError) as err:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as err:
         return None, [(THEME_FILE, f"cannot be read as YAML ({_got(err)})")]
     return parse(data, adapter, base)
 
@@ -1065,7 +1100,7 @@ def _map_colors(colors: dict, scheme: str, adapter: AdapterTheme) -> tuple[dict[
             ratio = contrast(values[name], values[option.contrast])
             if ratio < MIN_CONTRAST:
                 unreadable.append(name)
-                gaps.append(Gap(name, f"contrast {_ratio(ratio)} on {option.contrast}"))
+                gaps.append(Gap(name, f"contrast {_ratio(ratio)} on {option.contrast}", values[name]))
     sources = {adapter.colors[name].source for name in unreadable}
     for name, option in adapter.colors.items():
         # A shade of an unreadable color goes as well: unset, it follows the color that fills

@@ -2,6 +2,7 @@
 import json
 import shutil
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -162,6 +163,8 @@ def test_parse_problems(changes, loc, message, base):
     ({"body": font(license=None)}, "fonts.body.license", "font Karla has no license file"),
     ({"body": font(license="fonts/none.txt")}, "fonts.body.license", "file not found: fonts/none.txt"),
     ({"body": font(files=[])}, "fonts.body.files", "must be a non-empty list"),
+    ({"body": font(files=[None])}, "fonts.body.files[0]", "must be a mapping with file and weight"),
+    ({"body": font(files=[{}])}, "fonts.body.files[0]", "must be a mapping with file and weight"),
     ({"body": face(file="https://fonts.example/x.woff2")}, "fonts.body.files[0].file",
      "font must be a file inside theme/ (got https://fonts.example/x.woff2)"),
     ({"body": face(file="//fonts.example/x.woff2")}, "fonts.body.files[0].file",
@@ -250,6 +253,15 @@ def test_adapter_without_a_theme_block(tmp_path):
     # custom properties can carry a string into image-set() and src()
     ('a{--u:"https://x";background:image-set(var(--u) 1x)}', ["var()"]),
     ('a{--u:"https://x";background:src(var(--u))}', ["var()"]),
+    # tokens a browser ends earlier than a loose scan: what follows is a raw url(), and the
+    # /* in it opens no comment (each one loaded its URL in Chromium)
+    ("a{x:1.url(/*)}b{background:url(https://x)}/**/", ["/*", "https://x"]),
+    ("a{x:1.2.url(/*)}b{background:url(https://x)}/**/", ["/*", "https://x"]),
+    ("<!--url(/*){}b{background:url(https://x)}/**/", ["/*", "https://x"]),
+    ("a{x:<!--url(/*);background:url(https://x);y:/**/z}", ["/*", "https://x"]),
+    # units and exponents stay part of the number
+    ("a{x:1url(/*)*/;y:1.5url(/*)*/;z:1e3url(/*)*/;width:1.5em}", []),
+    ("<!-- a{b:c} -->", []),
 ])
 def test_css_references(css, refs):
     assert theme.css_references(css) == refs
@@ -258,10 +270,20 @@ def test_css_references(css, refs):
 @pytest.mark.parametrize("css", [
     "a{b:c}/* open", 'a{content:"open', "a{content:'a\nb'}", "a{background:url(https://x y)}",
     "a{background:url(a'b)}", "a{background:url(x", '@charset "shift_jis"; a{b:c}',
+    # browsers disagree whether these characters may start a name
+    "a{x:\u00a0url(/*)}b{background:url(https://x)}/**/", "\u2192url(/*){}b{background:url(https://x)}/**/",
+    "a{b:" + "(" * 200 + ")" * 200 + "}",
 ])
 def test_unreadable_css(css):
     with pytest.raises(ValueError):
         theme.css_references(css)
+
+
+def test_nested_css_is_read_in_linear_time():
+    css = "a{b:" + "f(" * 90 + '"x"' * 60_000 + ")" * 90 + "}"
+    start = time.monotonic()
+    assert theme.css_references(css) == []
+    assert time.monotonic() - start < 5
 
 
 def files_of(tmp_path, files: dict) -> Path:
@@ -338,6 +360,11 @@ def test_clean_svg(tmp_path):
     ('<g style="fill:url(https://x)"/>', f"reference to https://x; {ONLY}"),
     ('<g fill="url(https://x)"/>', f"reference to https://x; {ONLY}"),
     ('<g filter="\\75rl(https://x)"/>', f"reference to https://x; {ONLY}"),
+    # a browser reads the direct text of <style> only, and each value of an animation on its own
+    ('<style><g>/*</g>a{fill:url(https://x)}<g>*/</g></style>',
+     "<style> with elements in it is not allowed in an SVG file"),
+    ('<g><animate attributeName="mask" values="/*;url(https://x#m)"/></g>', f"reference to https://x#m; {ONLY}"),
+    ('<g><animate attributeName="mask" values="\';url(https://x#m)"/></g>', f"reference to https://x#m; {ONLY}"),
 ])
 def test_svg_problems(body, message, tmp_path):
     base = files_of(tmp_path, {"img/a.svg": SVG % body})
@@ -370,6 +397,35 @@ def test_svg_documents_that_fail(tmp_path):
 def test_file_rules(name, message, tmp_path):
     base = files_of(tmp_path, {name: ""})
     assert theme.check_files(base, "theme") == [(f"theme/{name}", message)]
+
+
+def test_control_characters_never_reach_a_message(tmp_path, base):
+    files = files_of(tmp_path, {"a\x1b[2J\nb.png": ""})
+    assert theme.check_files(files, "theme") == [("theme/a\\x1b[2J\\nb.png", theme.NAME_MSG)]
+    raw = {"schema": 1, "adapter": "antora", "contract": 1, "x\n::error::y": 1, "scheme": "\x1b[31m\ud800"}
+    _, problems = theme.parse(raw, adapter("antora"), base)
+    assert ("theme/theme.yaml:x\\n::error::y", "unknown key") in problems
+    assert ("theme/theme.yaml:scheme", "must be light or dark (got \\x1b[31m\\ud800)") in problems
+
+
+def test_a_message_never_expands_yaml_aliases(base):
+    levels = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    levels += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]" for i in range(1, 30)]
+    bomb = yaml.safe_load("\n".join(levels))["a29"]
+    _, problems = theme.parse({"schema": 1, "adapter": "antora", "contract": 1, "colors": {"accent": bomb}},
+                              adapter("antora"), base)
+    ((loc, message),) = problems
+    assert loc == "theme/theme.yaml:colors.accent" and len(message) < 200
+
+
+def test_a_huge_number_and_a_deep_file_are_problems(tmp_path):
+    root = make_guide(tmp_path)
+    path = root / "theme" / "theme.yaml"
+    path.write_text(path.read_text().replace("scheme: light", "scheme: 0x" + "f" * 6000))
+    assert ("theme/theme.yaml:scheme", "must be light or dark (got a number)") in theme.check_guide(root)[0]
+    path.write_text("[" * 5000)
+    ((loc, message),) = theme.check_guide(root)[0]
+    assert loc == "theme/theme.yaml" and message.startswith("cannot be read as YAML (")
 
 
 def test_links_are_refused(tmp_path):
@@ -698,6 +754,18 @@ def test_apply_gfm(tmp_path):
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
 
 
+def test_gfm_uses_each_font_role_where_it_belongs(tmp_path):
+    root = make_guide(tmp_path, "gfm")
+    path = root / "theme" / "theme.yaml"
+    raw = yaml.safe_load(path.read_text())
+    for role in theme.ROLES:
+        raw["fonts"][role]["family"] = f"The {role}"
+    path.write_text(yaml.safe_dump(raw))
+    css = theme.gfm_css(theme.load(root))
+    assert 'body { font-family: "The body",' in css and 'pre, code { font-family: "The code",' in css
+    assert 'h1, h2, h3, h4, h5, h6 { font-family: "The heading",' in css
+
+
 def test_apply_gfm_with_an_empty_theme_changes_nothing(tmp_path):
     root = make_guide(tmp_path, "gfm", colors={}, fonts={}, stylesheets=[], pdf={})
     out = rendered(root)
@@ -736,7 +804,7 @@ def test_map_fixture_intents(name, fmt):
     parsed, problems = theme.parse(yaml.safe_load(theme.dump(mapped)), adapter(fmt), PACKS / name)
     assert problems == [] and parsed == mapped
     if name == "low-contrast":
-        assert gaps == [theme.Gap("accent", "contrast 2.2:1 on page_background")]
+        assert gaps == [theme.Gap("accent", "contrast 2.2:1 on page_background", "#7fb2d9")]
         assert set(mapped.colors) == OPTIONS[fmt] - {"accent", "accent_hover"} and "accent" not in mapped.pdf
     else:
         assert gaps == [] and set(mapped.colors) == OPTIONS[fmt] and set(mapped.pdf) == set(theme.PDF_KEYS)

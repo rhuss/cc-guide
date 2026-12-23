@@ -120,6 +120,56 @@ PY
 }
 
 # --- own: a hand-written theme (US1) ---------------------------------------------------------
+# print_cases <guide dir>: print a built gfm guide again with other PDF values (FR-006). The
+# fonts of a PDF have no names, so a font counts as used when the pages change without it.
+print_cases() {
+  local dir=$1 info=$1/build/theme/theme.json pdf role out
+  pdf=$(the_pdf "$dir")
+  cp "$info" "$tmp/theme.json"; cp "$pdf" "$tmp/themed.pdf"
+  # reprint <python statements over d>: change theme.json and print.
+  reprint() {
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); exec(sys.argv[3]); json.dump(d, open(sys.argv[2], "w"))' "$tmp/theme.json" "$info" "$1"
+    rm -f "$pdf"
+    make -C "$dir" print-pdf >"$log" 2>&1
+  }
+  for role in heading body code; do
+    if ! reprint "d['fonts']['$role'] = None"; then
+      failed "gfm: print without the $role font"; tail -10 "$log"
+    elif out=$(pdfpy "$tmp/themed.pdf" "$pdf" 2>&1); then
+      failed "gfm: the PDF does not use the theme's $role font ($out)"
+    else
+      pass "gfm: the PDF uses the theme's $role font, and prints without one"
+    fi
+  done
+  if reprint "d.update(band={'background': '#1f2a44', 'text': None, 'rule': None}, accent=None, fonts={})"; then
+    color_share_over "gfm: a band background alone gives a title band" "$pdf" 1 '#1f2a44' 0.05
+    out=$(pdfpy --color "$pdf" 1 '#d9a441')
+    [[ $out == 0.0000 ]] && pass "gfm: no rule without band_rule" || failed "gfm: rule color on $out of the title page"
+  else
+    failed "gfm: print with a band background only"; tail -10 "$log"
+  fi
+  echo 'no font' > "$tmp/broken.woff2"
+  if reprint "d['fonts']['body']['faces'][0]['file'] = '$tmp/broken.woff2'"; then
+    failed "gfm: a font that does not load was printed"
+  elif grep -q 'theme fonts failed to load: Karla' "$log" && [[ ! -e $pdf ]]; then
+    pass "gfm: a font that does not load stops the print"
+  else
+    failed "gfm: print with a broken font"; tail -10 "$log"
+  fi
+  if reprint "d['accent'] = 'red'"; then
+    failed "gfm: a bad value in theme.json was printed"
+  else
+    grep -q 'theme output not usable' "$log" && pass "gfm: a bad value in theme.json stops the print" || failed "gfm: bad theme.json: $(tail -3 "$log")"
+  fi
+  rm -f "$info"
+  if make -C "$dir" print-pdf >"$log" 2>&1; then
+    failed "gfm: printed without theme.json"
+  else
+    grep -q 'theme output missing; run make check' "$log" && pass "gfm: a missing theme.json stops the print" || failed "gfm: missing theme.json: $(tail -3 "$log")"
+  fi
+  cp "$tmp/theme.json" "$info"
+}
+
 own_theme() {
   local fmt=$1 dir=$tmp/own-$1 epoch got fonts others share
   epoch=$(date +%s)
@@ -173,6 +223,8 @@ own_theme() {
   else
     failed "$fmt: second build"; tail -20 "$log"
   fi
+
+  if [[ $fmt == gfm ]]; then print_cases "$dir"; fi
 
   # US1 scenario 5: a changed accent appears after a rebuild, with no other step.
   sed -i.bak -e 's/#b4325a/#0a7d5c/g' "$dir/theme/theme.yaml" && rm -f "$dir/theme/theme.yaml.bak"
@@ -438,6 +490,8 @@ if wants drafting; then
     expect "gfm: the drafted accent shows" "$got" 'd["linkColor"] == "rgb(31, 111, 168)" and d["remoteRequests"] == 0'
     same_site "gfm: two builds of the drafted theme are identical" "$tmp/drafted/site" "$dir/build/site"
     same_pdf "gfm: two PDFs of the drafted theme are identical" "$tmp/drafted/guide.pdf" "$(the_pdf "$dir")"
+  else
+    failed "gfm: drafted theme: build, probe, or second build"; tail -20 "$log"
   fi
   unset CC_GUIDE_THEME_CATALOG
 fi

@@ -47,7 +47,7 @@ jobs:
           fail=0
           for pack in packs/*/; do
             echo "== $pack"
-            uv run --quiet ../cc-guide/guide/toolkit/themepack.py check "$pack" --build || fail=1
+            uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py check "$pack" --build || fail=1
           done
           exit "$fail"
 
@@ -75,7 +75,7 @@ jobs:
 
       - name: Write the index and the archives
         working-directory: catalog
-        run: uv run --quiet ../cc-guide/guide/toolkit/themepack.py index packs --out "$RUNNER_TEMP/catalog"
+        run: uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py index packs --out "$RUNNER_TEMP/catalog"
 
       - name: Attach them to the release
         working-directory: catalog

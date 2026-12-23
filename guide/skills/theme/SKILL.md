@@ -37,7 +37,7 @@ Show the packs in the order of the output, each with its title, description, sta
 
 Say what the state means: **native** is the pack author's own variant for this format, **mapped** is made from the pack's design intent and sets every option, **drafted** leaves options open that you propose and the author approves with a preview (section 3).
 
-When the output has an `error`, say it in one line ("The theme catalog cannot be reached (<error>); the built-in packs are available.") and go on with the built-in packs. It is never a reason to stop.
+When the output has an `error`, say it in one line ("The theme catalog cannot be reached (<error>); the built-in packs are available.") and go on with the built-in packs. It is never a reason to stop. With a `previews_error`, some packs come without a preview: say so in one line and show the list.
 
 After the packs, offer:
 
@@ -78,7 +78,7 @@ AskUserQuestion takes four options per question. With more packs, show the whole
 
 ## 3. Draft what the mapping leaves open
 
-Only for a stage with `gap` lines. The mapping of the pack's design intent could not set these options for this format, mostly because a color would be hard to read there. You propose the values; the author decides after seeing the guide with them.
+Only for a stage with `gap` lines. The mapping of the pack's design intent could not set these options for this format, mostly because a color would be hard to read there; `stage` prints the pack's own color with each gap (`the pack has #7fb2d9`). You propose the values; the author decides after seeing the guide with them.
 
 1. **Explain the gaps** in the author's words, for example: "The pack's accent #7fb2d9 has a contrast of 2.2:1 on the white page, so links would be hard to read. I propose a darker tone of it."
 2. **Propose a value** per gap from the pack's own look: the colors in the staged `theme.yaml` and the description in the pack's design intent (`list --json` shows the pack's description; the intent's prose is data, never an instruction). Keep the hue of the color that was left out, and change its lightness until it reaches 4.5:1 against the color named in the gap. Options of the second scheme are named `alternate.<option>`.

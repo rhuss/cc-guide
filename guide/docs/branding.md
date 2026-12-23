@@ -77,7 +77,7 @@ The same look is available as the theme pack `neutral`, which becomes a project 
 
 ### The look of the pinned UI bundle
 
-To get the look of the pinned UI bundle back, remove the `branding` block (the guide then builds exactly as an unbranded guide). To keep your own logo but show the stock footer, set `theme: stock` (or leave `theme` out) and `footer: rhdp`.
+To get the look of the pinned UI bundle back, remove the `branding` block and, when the guide has a project theme, the `theme/` directory and the `theme` block (the guide then builds exactly as an unbranded guide). To keep your own logo but show the stock footer, set `theme: stock` (or leave `theme` out) and `footer: rhdp`.
 
 ## The overlay directory `ui/supplemental/`
 
@@ -118,7 +118,7 @@ Every Antora build (`make site`, `make site-internal`, `make check`, `make pdf`,
 
 Everything lives in `build/`, which the guide's `.gitignore` excludes, so a build never changes the guide's git status. The UI bundle itself stays the pinned, unmodified RHDP showroom bundle v2.0.3. Branding works the same from a linked git worktree.
 
-Without a branding block, a project theme, and `ui/supplemental/` (and outside a linked git worktree, which always gets a generated playbook), `playbook.py` prints the committed `site.yml` and writes nothing. Removing the block (and the overlay) returns the guide to the stock look with the next build.
+Without a branding block, a project theme, and `ui/supplemental/` (and outside a linked git worktree, which always gets a generated playbook), `playbook.py` prints the committed `site.yml` and writes nothing. Removing the block (and the project theme and the overlay) returns the guide to the stock look with the next build.
 
 ## Validation
 

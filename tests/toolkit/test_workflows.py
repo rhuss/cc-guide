@@ -1,6 +1,8 @@
 """Workflow templates: guide-drift.yml and guide-pr-check.yml (specs/005-embedded-guide, T044)."""
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -402,6 +404,21 @@ def test_catalog_workflows_are_pinned_and_use_no_secrets(name):
     assert tuple(map(int, ref.groups())) >= (0, 8, 0)       # the first plugin version with theme packs
     for step in steps:                              # values of the event reach a script only through env
         assert "github.event" not in step.get("run", "") and "github.ref" not in step.get("run", "")
+
+
+@pytest.mark.parametrize("name", ["check", "release"])
+def test_catalog_workflows_ignore_a_uv_configuration_of_the_catalog(name):
+    # uv.toml in the working directory could name another package index
+    text = (CATALOG / ".github" / "workflows" / f"{name}.yml").read_text()
+    assert text.count("uv run") == text.count("uv run --no-config --quiet") > 0
+
+
+def test_the_pull_request_check_fails_when_the_changes_cannot_be_read(tmp_path):
+    check = yaml.safe_load((CATALOG / ".github/workflows/check.yml").read_text())
+    (script,) = [s["run"] for s in check["jobs"]["check"]["steps"] if "themepack.py check" in s.get("run", "")]
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    env = {**os.environ, "BASE": "0" * 40, "RUNNER_TEMP": str(tmp_path)}
+    assert subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True).returncode != 0
 
 
 def test_catalog_workflows_run_the_pack_check():

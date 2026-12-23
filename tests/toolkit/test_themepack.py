@@ -3,6 +3,7 @@ import contextlib
 import http.server
 import json
 import shutil
+import socket
 import threading
 import time
 import zipfile
@@ -282,6 +283,7 @@ def test_a_server_that_never_answers(monkeypatch):
     ("<html>", "index.json is not JSON"),
     ("[]", "index.json is not a catalog index"),
     ('{"schema": 1}', "index.json is not a catalog index"),
+    ("[" * 100_000, "index.json is not JSON"),
     ('{"schema": 2, "packs": []}', "index.json has schema 2, this plugin reads 1; update the plugin"),
 ])
 def test_unusable_index(text, error, tmp_path):
@@ -324,6 +326,83 @@ def test_only_https(url):
 def test_redirect_to_plain_http_is_refused():
     with serve(lambda path: (302, {"Location": "http://example.com/index.json"}, b"")) as url:
         assert error_of(url) == "redirect to http://example.com/index.json refused (https only)"
+
+
+def test_a_download_that_stops_early_is_no_broken_pack(catalog):
+    body = (catalog / "index.json").read_bytes()
+    with serve(lambda path: (200, {"Content-Length": str(len(body))}, body[:1000])) as url:
+        assert error_of(url) == f"download interrupted after 1000 of {len(body)} bytes"
+
+
+def test_a_download_has_a_size_limit(monkeypatch):
+    monkeypatch.setattr(themepack, "MAX_BYTES", 100_000)
+    with serve(lambda path: (200, {}, b"x" * 200_000)) as url:
+        assert error_of(url) == "larger than 0 MB"
+
+
+def test_a_download_that_trickles_has_a_deadline(monkeypatch):
+    monkeypatch.setattr(themepack, "READ_SECONDS", 0.6)
+
+    def trickle(server):
+        connection, _ = server.accept()
+        with connection, contextlib.suppress(OSError):
+            connection.recv(4096)
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            for _ in range(50):             # never silent long enough for the socket's own timeout
+                connection.sendall(b"x")
+                time.sleep(0.1)
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        threading.Thread(target=trickle, args=(server,), daemon=True).start()
+        start = time.monotonic()
+        assert error_of(f"http://127.0.0.1:{server.getsockname()[1]}") == "not finished after 0.6 s"
+        assert time.monotonic() - start < 3
+
+
+def test_an_endless_version_is_ignored(catalog):
+    def change(packs):
+        both = next(p for p in packs if p["manifest"]["name"] == "both")
+        version = "9" * 5000 + ".0.0"
+        packs.append({**both, "manifest": {**both["manifest"], "version": version}, "archive": f"both-{version}.zip"})
+    change_index(catalog, change)
+    found = listing("antora", catalog)
+    assert dict(names(found.declared))["both"] == "native" and len(found.ignored) == 1
+
+
+def with_svg_preview(packs: Path, body: str) -> None:
+    folder = packs / "both"
+    (folder / "previews" / "mkdocs.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>')
+    edit(folder / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(preview="previews/mkdocs.svg"))
+
+
+@pytest.mark.parametrize("body,shown", [("<g/>", True), ("<script>1</script>", False)])
+def test_a_preview_with_code_is_not_shown(packs, tmp_path, monkeypatch, body, shown):
+    with_svg_preview(packs, body)
+    monkeypatch.setattr(themepack, "check_pack", lambda path, build=False: ([], {}))    # a catalog nobody checked
+    themepack.build_index(packs, tmp_path / "out")
+    found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(tmp_path / "out")),
+                                 tmp_path / "previews")
+    assert bool(next(p for p in found.declared if p.name == "both").preview) is shown
+    assert (tmp_path / "previews" / "both.svg").exists() is shown
+
+
+def test_previews_stop_at_the_first_failed_download(catalog, tmp_path):
+    asked = []
+
+    def handler(path):
+        asked.append(path)
+        return files_in(catalog)(path) if path.endswith(".json") else (503, {}, b"")
+    with serve(handler) as url:
+        found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(url),
+                                     tmp_path / "previews")
+    assert len(found.declared) == 2 and found.error == "" and found.previews_error == "HTTP status 503"
+    assert len(asked) == 2
+
+
+def test_a_corrupt_archive_costs_only_its_preview(catalog, tmp_path):
+    corrupt(catalog / "both-1.2.0.zip")
+    found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(catalog)),
+                                 tmp_path / "previews")
+    assert {p.name: bool(p.preview) for p in found.declared} == {"both": False, "mkdocs-only": True}
 
 
 def test_previews_of_declared_packs(catalog, tmp_path):
@@ -452,6 +531,62 @@ def test_tampered_archives_are_refused(guide, tmp_path, catalog, change, reason)
     assert refused(lambda: put(root, "both", tmp_path, catalog)) == \
         f"pack both does not match the catalog index: {reason}"
     assert snapshot(root) == before and not (tmp_path / "evil.txt").exists()
+
+
+def corrupt(path: Path) -> None:
+    """Pack the files again with compression and break the first compressed stream."""
+    with zipfile.ZipFile(path) as zf:
+        files = {info.filename: zf.read(info) for info in zf.infolist()}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    data = bytearray(path.read_bytes())
+    start = 30 + len(next(iter(files)))
+    data[start:start + 6] = b"\xff" * 6
+    path.write_bytes(data)
+
+
+def test_a_corrupt_archive_is_refused(guide, tmp_path, catalog):
+    corrupt(catalog / "both-1.2.0.zip")
+    assert "not a readable archive" in refused(lambda: put(guide(), "both", tmp_path, catalog))
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_compression_that_unpacks_without_a_limit_is_refused(guide, tmp_path, catalog, method):
+    path = catalog / "both-1.2.0.zip"
+    with zipfile.ZipFile(path) as zf:
+        files = {info.filename: zf.read(info) for info in zf.infolist()}
+    with zipfile.ZipFile(path, "w", method) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    assert "unsupported compression" in refused(lambda: put(guide(), "both", tmp_path, catalog))
+
+
+def republish(catalog: Path, change) -> None:
+    """Change the archive of `both` and give the index the matching checksums."""
+    rewrite_zip(catalog / "both-1.2.0.zip", change)
+    with zipfile.ZipFile(catalog / "both-1.2.0.zip") as zf:
+        sums = {info.filename: themepack._sha(zf.read(info)) for info in zf.infolist()}
+    change_index(catalog, lambda packs: next(p for p in packs if p["manifest"]["name"] == "both").update(files=sums))
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda f: f.update({"hook.sh": b"echo hi"}), "hook.sh: file type not allowed in a theme"),
+    (lambda f: f.update({"pack.yaml": f["pack.yaml"].replace(b"title: ", b"title: Not ")}),
+     "pack both: pack.yaml differs from the catalog index"),
+])
+def test_a_catalog_that_agrees_with_itself_is_still_checked(guide, tmp_path, catalog, change, reason):
+    root = guide()
+    republish(catalog, change)
+    assert refused(lambda: put(root, "both", tmp_path, catalog)) == reason and not (root / "theme").exists()
+
+
+def test_a_file_of_the_variant_wins_over_the_shared_one(guide, tmp_path, packs):
+    own = packs / "both" / "variants" / "antora" / "fonts" / "Karla-OFL.txt"
+    own.parent.mkdir()
+    own.write_text("the variant's own license text")
+    staged = put(guide(), "both", tmp_path, next_catalog(packs, tmp_path))
+    assert (staged.theme_dir / "fonts" / "Karla-OFL.txt").read_text() == "the variant's own license text"
 
 
 def test_links_and_junk_in_archives_are_refused(guide, tmp_path, catalog):
@@ -884,6 +1019,13 @@ def test_migrate_a_branding_block_with_nothing_else(guide, tmp_path):
     assert "branding" not in yaml.safe_load((root / "guide.yaml").read_text()) and guidecfg.validate(root)[0] == []
 
 
+def test_migrate_with_a_toolkit_of_another_contract(guide, tmp_path):
+    root = guide(extra=BRANDING.format(lines='  color: "#3e8635"\n'))
+    edit(root / "tools" / "guide" / "adapter.yaml", lambda d: d["theme"].update(contract=2))
+    assert "written for antora theme contract 1, the toolkit has 2" in refused(
+        lambda: themepack.migrate(root, tmp_path / "stage"))
+
+
 def test_a_branding_block_in_flow_style_is_not_guessed_at(guide, tmp_path):
     root = guide(extra="branding: {wordmark: Guide, theme: neutral}\n")
     assert "cannot be edited as text" in refused(lambda: themepack.migrate(root, tmp_path / "stage"))
@@ -950,6 +1092,50 @@ def test_a_drafted_update_shows_the_current_value_next_to_the_draft(draft, tmp_p
     assert not change.author_changed and "colors.accent: #1f6fa8 -> #0f5f98" in change.text
     themepack.apply(again.dir)
     assert guidecfg.load_guide(root).theme.version == "1.1.0"
+
+
+def test_a_gap_names_the_color_of_the_pack(draft, tmp_path, catalog, monkeypatch, capsys):
+    root, staged = draft
+    assert [gap.value for gap in themepack.load_stage(staged.dir).gaps] == ["#7fb2d9"]
+    monkeypatch.setenv("CC_GUIDE_THEME_CATALOG", str(catalog))
+    assert themepack.main(["stage", "--root", str(root), "--pack", "low-contrast", "--out", str(tmp_path / "s")]) == 0
+    assert "gap accent: contrast 2.2:1 on page_background (the pack has #7fb2d9)\n" in capsys.readouterr().out
+
+
+def test_a_filled_header_text_colors_the_band(guide, tmp_path, packs):
+    def pale(pack):
+        edit(pack / "intent.yaml", lambda d: d["colors"].update(header_text=d["colors"]["header_background"]))
+        edit(pack / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
+    root = guide("mkdocs")
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=pale))
+    assert staged.fillable == ["header_text"]
+    themepack.apply(themepack.fill(staged.dir, {"header_text": "#fdf6e3"}).dir)
+    assert theme.load(root).pdf["band_text"] == "#fdf6e3"
+
+
+def test_a_filled_accent_too_pale_for_paper_stays_out_of_the_pdf(draft):
+    root, staged = draft
+    themepack.apply(themepack.fill(staged.dir, {"accent": "#7fb2d9"}).dir)
+    applied = theme.load(root)
+    assert applied.colors["accent"] == "#7fb2d9" and "accent" not in applied.pdf
+
+
+def test_a_changed_font_weight_is_shown(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    newer = next_catalog(packs, tmp_path, change=lambda pack: edit(
+        pack / "variants/antora/theme.yaml", lambda d: d["fonts"]["body"]["files"][0].update(weight=[300, 700])))
+    (change,) = themepack.diff(put(root, "both", tmp_path, newer).dir)
+    assert "fonts/Karla-VF.woff2 [200, 800] normal -> fonts/Karla-VF.woff2 [300, 700] normal" in change.text
+
+
+def test_the_diff_shows_no_control_characters(guide, tmp_path, capsys):
+    root = guide()
+    (root / "theme").mkdir()
+    (root / "theme" / "old.css").write_text("/* \x1b[2J */\n")
+    themepack.main(["diff", "--stage", str(put(root, "neutral", tmp_path).dir)])
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\\x1b[2J" in out
 
 
 def test_cli_fill(draft, capsys):
@@ -1046,6 +1232,41 @@ def test_missing_preview_wrong_name_and_no_directory(packs, tmp_path):
 def test_links_in_a_pack_fail(packs):
     (packs / "both" / "more.css").symlink_to("/etc/hosts")
     assert check(packs / "both") == ["more.css: links are not allowed in a theme"]
+
+
+def test_a_linked_pack_fails(packs):
+    (packs / "both").rename(packs.parent / "both")
+    (packs / "both").symlink_to(packs.parent / "both")
+    assert themepack.check_pack(packs / "both") == ([("both", theme.LINKS_MSG)], {})
+
+
+def test_a_deep_file_in_a_pack_is_a_problem(packs):
+    (packs / "both" / "intent.yaml").write_text("[" * 5000)
+    ((loc, message),) = themepack.check_pack(packs / "both")[0]
+    assert loc == "intent.yaml" and message.startswith("cannot be read as YAML (")
+
+
+def test_the_copy_in_a_guide_says_where_to_run_it(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(themepack, "THEMES_DIR", tmp_path / "themes")
+    assert themepack.main(["list", "--format", "gfm"]) == 1
+    assert capsys.readouterr().err == "themepack.py runs from the cc-guide plugin, not from a guide project\n"
+
+
+def test_check_fails_when_the_built_pages_lack_the_theme(packs, monkeypatch):
+    import themepreview
+    real = themepreview._run
+
+    def run(command, cwd, env):
+        if command[0] != "make":
+            return real(command, cwd, env)
+        page = cwd / "build" / "site" / "guide" / "index.html"
+        page.parent.mkdir(parents=True)
+        page.write_text('<link rel="stylesheet" href="../_/css/site.css">')
+        return 0, ""
+    monkeypatch.setattr(themepreview, "_run", run)
+    edit(packs / "both" / "pack.yaml", lambda d: d["backends"].pop("mkdocs"))
+    (line,) = check(packs / "both", build=True)
+    assert line.startswith("pack.yaml:backends.antora: the built sample guide does not show the theme:")
 
 
 def test_check_builds_native_and_mapped_backends_only(packs, monkeypatch):

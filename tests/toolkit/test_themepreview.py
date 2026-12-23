@@ -1,6 +1,9 @@
 """guide/toolkit/themepreview.py: the temporary copy and the pages it shows (specs/010-theme-packs, T029)."""
+import os
 import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -126,10 +129,11 @@ def test_an_antora_module_page(tmp_path):
     root = new_guide(tmp_path, "antora")
     adapter = guidecfg.load_adapter(root)
     page = root / "content/modules/ops/pages/x/y.adoc"
-    assert themepreview.built_page(root, adapter, page) == [Path("guide/ops/x/y.html")]
+    assert themepreview.built_page(root, adapter, page) == [
+        Path("guide/ops/x/y.html"), Path("guide/ops/x/y/index.html")]
     antora = root / "content" / "antora.yml"
     antora.write_text(antora.read_text().replace("version: ~", "version: '1.2'"))
-    assert themepreview.built_page(root, adapter, page) == [Path("guide/1.2/ops/x/y.html")]
+    assert themepreview.built_page(root, adapter, page)[0] == Path("guide/1.2/ops/x/y.html")
 
 
 def test_a_mkdocs_nav_with_tags_and_following_keys(tmp_path):
@@ -222,6 +226,87 @@ def test_a_failed_print_counts_when_the_title_page_exists(tmp_path, stage):
     with pytest.raises(themepreview.PreviewError, match=r"wrote no title page \(exit status 1\):\nprint-pdf: images failed"):
         themepreview.preview(root, tmp_path / "stage", tmp_path / "out", run=build)
     assert not build.guide.exists()
+
+
+def test_git_variables_of_the_caller_do_not_reach_the_copy(tmp_path, stage, monkeypatch):
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(other)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git" / "index"))
+    before = snapshot(other)
+    themepreview.preview(new_guide(tmp_path, "gfm"), stage("gfm"), tmp_path / "out", run=Build())
+    assert snapshot(other) == before
+
+
+def test_a_linked_file_of_the_guide_is_not_written_through(tmp_path, stage):
+    root, build = new_guide(tmp_path, "gfm"), Build()
+    shared = tmp_path / "shared.yaml"
+    (root / "guide.yaml").rename(shared)
+    shared.write_text("# kept by the author\n" + shared.read_text())
+    (root / "guide.yaml").symlink_to(shared)
+    before = shared.read_bytes()
+    themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
+    assert shared.read_bytes() == before and "guide/guide.yaml" in build.files
+
+
+def test_a_linked_directory_the_preview_would_write_to_is_refused(tmp_path, stage):
+    root = new_guide(tmp_path, "gfm")
+    (root / "docs").rename(tmp_path / "docs")
+    (root / "docs").symlink_to(tmp_path / "docs")
+    before = snapshot(tmp_path / "docs")
+    with pytest.raises(themepreview.PreviewError, match="docs is a link out of the guide"):
+        themepreview.preview(root, stage("gfm"), tmp_path / "out", run=Build())
+    assert snapshot(tmp_path / "docs") == before
+
+
+def test_dependencies_and_worktrees_below_the_guide_are_not_copied(tmp_path, stage):
+    root, build = new_guide(tmp_path, "gfm"), Build()
+    for rel in ("tools/x/node_modules/a.txt", ".venv/b.txt", ".claude/worktrees/w/c.txt"):
+        (root / rel).parent.mkdir(parents=True)
+        (root / rel).write_text("")
+    themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
+    assert not [name for name in build.files if name.endswith(("a.txt", "b.txt", "c.txt"))]
+
+
+def test_an_antora_page_with_an_indexified_url(tmp_path):
+    root = new_guide(tmp_path, "antora")
+    page = root / "content/modules/ROOT/pages/user/start.adoc"
+    assert [p.as_posix() for p in themepreview.built_page(root, guidecfg.load_adapter(root), page)] == [
+        "guide/user/start.html", "guide/user/start/index.html"]
+
+
+def test_a_command_that_hangs_ends_with_its_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(themepreview, "COMMAND_SECONDS", 1)
+    status, output = themepreview._run(["bash", "-c", "echo begin; sleep 30 & echo $! > pid; wait"], tmp_path, {})
+    assert status == 124 and "begin" in output and "no result after 1 s" in output
+    assert gone(int((tmp_path / "pid").read_text()))
+
+
+def gone(pid: int) -> bool:
+    for _ in range(50):
+        if subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z"):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_terminated_preview_leaves_no_copy_and_no_build(tmp_path, stage):
+    root, tmp, bin_dir = new_guide(tmp_path, "gfm"), tmp_path / "tmp", tmp_path / "bin"
+    tmp.mkdir(), bin_dir.mkdir()
+    (bin_dir / "make").write_text(f"#!/bin/bash\necho $$ > {tmp_path}/pid\nsleep 30\n")
+    (bin_dir / "make").chmod(0o755)
+    proc = subprocess.Popen(
+        [sys.executable, str(REPO / "guide/toolkit/themepreview.py"), "--root", str(root), "--stage", str(stage("gfm")),
+         "--out", str(tmp_path / "out")], env={**os.environ, "TMPDIR": str(tmp), "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+    for _ in range(200):
+        if (tmp_path / "pid").is_file() and (tmp_path / "pid").read_text().strip():
+            break
+        time.sleep(0.1)
+    proc.terminate()
+    assert proc.wait(20) == 143
+    assert list(tmp.glob("guide-preview-*")) == [] and gone(int((tmp_path / "pid").read_text()))
 
 
 def test_cli_errors(tmp_path, capsys):

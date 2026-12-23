@@ -61,6 +61,9 @@ def label(tier: str, feature: str, pr: int | str, baseline: guidecfg.Baseline, c
 
 THEME_SITE_DIR = "assets/theme"
 SCHEMES = {"light": "default", "dark": "slate"}         # Material's color schemes
+# Material's own link colors for its default palette. With `primary: custom` it takes the
+# header color instead, which may be the color of the page.
+LINKS = {"light": "#4051b5", "dark": "#5488e8"}
 TOGGLES = {"light": {"icon": "material/weather-night", "name": "Switch to dark mode"},
            "dark": {"icon": "material/weather-sunny", "name": "Switch to light mode"}}
 MATERIAL_FONTS = {"text": "Roboto", "code": "Roboto Mono"}
@@ -80,7 +83,7 @@ def palette(theme: project_theme.Theme) -> list[dict]:
              **({"toggle": dict(TOGGLES[name])} if len(schemes) > 1 else {})} for name, _ in schemes]
 
 
-def _variables(colors: dict) -> list[str]:
+def _variables(name: str, colors: dict) -> list[str]:
     """The --md-* declarations of one scheme. Material derives lighter tones by opacity;
     the suffixes are its own steps."""
     out: list[str] = []
@@ -100,6 +103,8 @@ def _variables(colors: dict) -> list[str]:
         add("typeset-a-color", accent)
         add("accent-fg-color", accent)
         add("accent-fg-color--transparent", accent + "1a")
+    elif name == "dark" or back:
+        add("typeset-a-color", LINKS[name])
     if page := colors.get("page_background"):
         add("default-bg-color", page)
         add("default-bg-color--light", page + "b3")
@@ -133,7 +138,7 @@ def theme_css(theme: project_theme.Theme, fonts: object = None) -> str:
     lines.append("@media screen {")
     for name, colors in _schemes(theme):
         scheme = f'[data-md-color-scheme="{SCHEMES[name]}"]'
-        if declarations := _variables(colors):
+        if declarations := _variables(name, colors):
             lines.append(f"{scheme} {{ {' '.join(declarations)} }}")
         accent = colors.get("accent")
         if hover := colors.get("accent_hover") or (project_theme.hover_shade(accent, name) if accent else None):

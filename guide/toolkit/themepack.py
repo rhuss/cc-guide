@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import sys
 import tempfile
@@ -36,6 +37,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -56,7 +58,7 @@ MANIFEST_KEYS = ("schema", "name", "title", "description", "version", "author", 
 BACKEND_KEYS = ("contract", "variant", "preview")
 VARIANTS = ("native", "mapped", "drafted")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
-VERSION_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DESCRIPTION_MAX = 120
 MAX_BYTES = 20_000_000                          # a pack, packed and unpacked
@@ -166,7 +168,7 @@ def _read_yaml(path: Path, name: str) -> tuple[Any, Pairs]:
         return yaml.safe_load(path.read_text(encoding="utf-8")), []
     except FileNotFoundError:
         return None, [(name, "missing")]
-    except (OSError, ValueError, yaml.YAMLError) as err:
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as err:
         return None, [(name, f"cannot be read as YAML ({project_theme._got(err)})")]
 
 
@@ -303,6 +305,8 @@ def check_pack(path: Path, build: bool = False) -> tuple[Pairs, dict[str, str]]:
     """The problems of a pack, and per declared backend how it is supported. With build,
     every native and mapped backend also adopts the pack in a sample guide and builds it;
     a drafted one is only reported, because no check may depend on a model."""
+    if Path(path).is_symlink():
+        return [(Path(path).name, project_theme.LINKS_MSG)], {}
     path = Path(path).resolve()
     if not path.is_dir():
         return [(str(path), "not a directory")], {}
@@ -459,6 +463,9 @@ def _fetch(url: str) -> bytes:
                     if time.monotonic() > deadline:
                         raise CatalogError(f"not finished after {READ_SECONDS} s")
                     chunks.append(chunk)
+                expected = response.headers.get("Content-Length", "")
+                if expected.isdigit() and size < int(expected):     # read() reports no early end
+                    raise CatalogError(f"download interrupted after {size} of {expected} bytes")
             result["data"] = b"".join(chunks)
         except Exception as err:    # noqa: BLE001 - handed to the caller below
             result["error"] = err
@@ -516,7 +523,7 @@ class Catalog:
             return self._entries
         try:
             data = json.loads(self.read(INDEX).decode("utf-8"))
-        except ValueError as err:
+        except (ValueError, RecursionError) as err:
             raise CatalogError(f"{INDEX} is not JSON") from err
         schema = data.get("schema") if isinstance(data, dict) else None
         if not project_theme._is_int(schema) or not isinstance(data.get("packs"), list):
@@ -595,6 +602,9 @@ def _unpack(name: str, data: bytes, sums: dict[str, str]) -> dict[str, bytes]:
                     raise refuse(f"unsafe entry {project_theme._got(rel)}")
                 if rel in files or rel not in sums:
                     raise refuse(f"unexpected file {rel}")
+                # The others unpack a whole block at once, whatever size read() asks for.
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise refuse(f"unsupported compression of {rel}")
                 with zf.open(info) as source:
                     content = source.read(MAX_BYTES - total + 1)
                 total += len(content)
@@ -603,7 +613,7 @@ def _unpack(name: str, data: bytes, sums: dict[str, str]) -> dict[str, bytes]:
                 if _sha(content) != sums[rel]:
                     raise refuse(f"checksum of {rel}")
                 files[rel] = content
-    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError, ValueError) as err:
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError, ValueError) as err:
         raise refuse(f"not a readable archive ({project_theme._got(err)})") from err
     if missing := sorted(set(sums) - set(files)):
         raise refuse(f"missing file {missing[0]}")
@@ -632,6 +642,7 @@ class Listing:
     declared: list[Listed]          # packs whose manifest names the format
     other: list[Listed]             # packs that can be mapped or drafted for it
     error: str = ""                 # why the catalog could not be read
+    previews_error: str = ""        # why the previews from the first missing one on are left out
     ignored: list[str] = field(default_factory=list)
 
 
@@ -656,7 +667,8 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
                previews: Path | None = None) -> Listing:
     """The packs for a format in the order of FR-023: the built-in ones, the ones that
     declare the format (native, mapped, drafted), the others. A catalog that cannot be read
-    leaves error set. previews is a directory for the preview images of the declared packs."""
+    leaves error set. previews is a directory for the preview images of the declared packs;
+    the first archive that cannot be downloaded ends them, so a dead host costs one timeout."""
     builtin = []
     for name in BUILTIN:
         pack = load_pack(THEMES_DIR / name)
@@ -680,15 +692,21 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
             listing.other.append(listed)
             continue
         listing.declared.append(listed)
-        if previews is not None:
+        if previews is not None and not listing.previews_error:
             rel = found.manifest.backends[fmt].preview
             try:
                 image = _unpack(name, catalog.read(found.archive), found.files)[rel]
+            except CatalogError as err:
+                listing.previews_error = str(err)
+                continue
             except (PackError, KeyError):
                 continue                        # adoption reports it when the pack is chosen
             target = Path(previews) / f"{name}{PurePosixPath(rel).suffix}"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(image)
+            if target.suffix.lower() == ".svg" and project_theme.svg_problems(target, target.parent):
+                target.unlink()                 # nobody has checked this pack yet: never show code
+                continue
             listed.preview = str(target)
     listing.declared.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
     listing.other.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
@@ -730,7 +748,7 @@ class Stage:
 
     def save(self) -> None:
         data = {"root": str(self.root), "pack": self.pack, "version": self.version, "source": self.source,
-                "variant": self.variant, "gaps": [[g.option, g.reason] for g in self.gaps], "fillable": self.fillable,
+                "variant": self.variant, "gaps": [[g.option, g.reason, g.value] for g in self.gaps], "fillable": self.fillable,
                 "files": self.files, "staged": self.staged, "guide_state": self.guide_state, "branding_removed": self.branding_removed}
         (self.dir / STAGE_FILE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
@@ -917,7 +935,8 @@ def _values(data: bytes | None) -> dict[str, str]:
         elif isinstance(value, dict):
             out[key] = f"{value['color']}, {value['width']} px"
         elif key.endswith(".files") and isinstance(value, list):
-            out[key] = ", ".join(str(f.get("file") if isinstance(f, dict) else f) for f in value)
+            out[key] = ", ".join(f"{f.get('file')} {f.get('weight')} {f.get('style', 'normal')}"
+                                 if isinstance(f, dict) else str(f) for f in value)
         else:
             out[key] = str(value)
     walk(parsed, "")
@@ -1182,7 +1201,9 @@ def migrate(root: Path, out: Path) -> Stage:
         if color is not None:
             if not isinstance(color, str) or not project_theme.COLOR_RE.fullmatch(color):
                 raise PackError(f"guide.yaml:branding.color: must be a #rrggbb color (got {project_theme._got(color)})")
-            parsed, _ = _theme_problems(files, adapter)
+            parsed, problems = _theme_problems(files, adapter)
+            if parsed is None:
+                raise PackError(_lines(problems))
             parsed.colors.update(accent=color.lower(), accent_hover=project_theme.shade(color, 0.75))
             files["theme.yaml"] = project_theme.dump(parsed).encode()
     root, out = _open_stage(root, out)
@@ -1212,7 +1233,7 @@ def _print_stage(staged: Stage) -> None:
     what = f"{staged.pack} {staged.version} ({staged.source}, {staged.variant})" if staged.pack else "the current theme"
     print(f"staged {what} in {staged.dir}")
     for gap in staged.gaps:
-        print(f"gap {gap.option}: {gap.reason}")
+        print(f"gap {gap.option}: {gap.reason}" + (f" (the pack has {gap.value})" if gap.value else ""))
     if staged.branding_removed:
         print("removes from guide.yaml: " + ", ".join(f"branding.{key}" for key in staged.branding_removed))
     for line in stage_warnings(staged):
@@ -1273,6 +1294,8 @@ def _run(args: argparse.Namespace) -> int:
             _print_listing(listing, args.format)
         if listing.error:
             print(f"catalog unreachable: {listing.error}", file=sys.stderr)
+        if listing.previews_error:
+            print(f"previews not available: {listing.previews_error}", file=sys.stderr)
         for line in listing.ignored:
             print(f"catalog entry ignored: {line}", file=sys.stderr)
     elif args.cmd == "stage":
@@ -1284,7 +1307,7 @@ def _run(args: argparse.Namespace) -> int:
         for change in changes:
             print(f"{change.kind} {change.path}" + (" (you changed it since it was adopted)" if change.author_changed
                                                     else ""))
-            print("".join(f"    {line}\n" for line in change.text.splitlines()), end="")
+            print("".join(f"    {project_theme.printable(line)}\n" for line in change.text.splitlines()), end="")
         if not changes:
             print("no file of theme/ changes")
     elif args.cmd == "apply":
@@ -1307,6 +1330,10 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if not THEMES_DIR.is_dir():         # the toolkit is copied into guides as a whole
+        print("themepack.py runs from the cc-guide plugin, not from a guide project", file=sys.stderr)
+        return 1
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that temporary directories go
     try:
         return _run(_parser().parse_args(argv))
     except PackError as err:

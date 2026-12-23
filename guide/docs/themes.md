@@ -43,7 +43,7 @@ pdf:
   body_font: body
 ```
 
-Every option is optional. An option you leave out keeps the look of the backend. Quote the colors, because an unquoted `#` starts a YAML comment. Then build the guide:
+The files it names (the fonts, their licenses, and `extra.css`) must exist in `theme/`; leave out `fonts`, `stylesheets`, and the `_font` keys when you have none. Every option is optional. An option you leave out keeps the look of the backend. Quote the colors, because an unquoted `#` starts a YAML comment. Then build the guide:
 
 ```bash
 make site
@@ -110,7 +110,8 @@ The band shows the guide's logo when it has one. Otherwise it shows the guide ti
 
 - a symbolic link;
 - a stylesheet that refers to anything but a file inside `theme/`, through `@import`, `url()`, `src()`, or `image-set()`; this includes `data:` URLs;
-- an SVG file with `<script>`, `<foreignObject>`, an `on...` attribute, or a reference that leaves the file or `theme/`;
+- a stylesheet that cannot be read reliably: an open comment or string, more than 100 nested blocks, or an unusual character (such as a no-break space or an arrow) outside a string;
+- an SVG file with `<script>`, `<foreignObject>`, an `on...` attribute, elements inside `<style>`, or a reference that leaves the file or `theme/`;
 - a file named `guide-theme.css`, the name of the generated stylesheet.
 
 A color pair below a contrast of 4.5:1 is a warning, not an error: text on page background, header text on header background, and links on page background.
@@ -138,7 +139,7 @@ A pack supports a format in one of three ways:
 
 - **native**: the pack has its own theme for the format.
 - **mapped**: the adapter derives the theme from the pack's design intent, and every option gets a value.
-- **drafted**: the mapping leaves an option open, mostly because a color would be hard to read.
+- **drafted**: the mapping leaves an option open, mostly because a color would be hard to read. In MkDocs, an open `accent` keeps Material's own link color.
 
 A pack whose author did not name your format is still listed, in a separate group, marked mapped or drafted.
 

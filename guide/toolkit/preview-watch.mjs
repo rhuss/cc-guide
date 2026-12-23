@@ -235,8 +235,10 @@ async function main() {
   };
   const watcher = chokidar.watch(watched, options);
   watcher.on('all', (event, path) => {
-    // A changed guide.yaml may name new logo or favicon files.
-    if (path === join(root, 'guide.yaml')) {
+    // A changed guide.yaml may name new logo or favicon files. A removed input is planned
+    // anew as a missing one: chokidar does not follow it when it comes back.
+    const removed = (event === 'unlink' || event === 'unlinkDir') && brandWatched.delete(path);
+    if (removed || path === join(root, 'guide.yaml')) {
       const added = planBranding();
       if (added.length) watcher.add(added);
     }

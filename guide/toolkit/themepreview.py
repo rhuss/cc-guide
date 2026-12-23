@@ -26,6 +26,7 @@ import argparse
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,12 @@ import theme as project_theme  # noqa: E402
 HERE = Path(__file__).resolve().parent
 SAMPLES = {"antora": "theme-sample.adoc", "mkdocs": "theme-sample.md", "gfm": "theme-sample.md"}
 SAMPLE_TITLE = "Theme sample"
-SKIP = ("build", "dist", ".git", ".guide", "node_modules")
+SKIP = ("build", "dist", ".git", ".guide", ".claude", "node_modules")
+SKIP_ANYWHERE = ("node_modules", ".venv")       # large, and no part of a guide
+COMMAND_SECONDS = 1200          # npm install, a build, or a print that takes longer hangs
+# What git sets for its hooks: with these, git -C would still work on the caller's repository.
+GIT_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+                 "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
 START_PAGES = ("index", "README", "SUMMARY")
 REFRESH_RE = re.compile(r'<meta\b[^>]*http-equiv="refresh"[^>]*\burl=([^"\s>]+)', re.I)
 TAIL = 15                       # lines of a failed command that are shown
@@ -55,15 +61,36 @@ class PreviewError(Exception):
     """The preview could not be made; the message ends with the build's last lines."""
 
 
+def _environment() -> dict[str, str]:
+    """The environment for commands that work on the copy."""
+    return {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS", *GIT_VARIABLES)}
+
+
 def _run(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str]:
-    clean = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL", "MFLAGS", "GIT_DIR",
-                                                              "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    """Run a command in a process group of its own, so that nothing it started is left when
+    it takes too long or this script is stopped."""
     try:
-        proc = subprocess.run(command, cwd=cwd, env={**clean, **env}, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True, errors="replace")
+        proc = subprocess.Popen(command, cwd=cwd, env={**_environment(), **env}, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
     except OSError as err:
         return 127, str(err)
-    return proc.returncode, proc.stdout
+    try:
+        output, _ = proc.communicate(timeout=COMMAND_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        return 124, f"{proc.communicate()[0]}\n{command[0]}: no result after {COMMAND_SECONDS} s"
+    except BaseException:
+        _kill(proc)
+        proc.wait()
+        raise
+    return proc.returncode, output
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass                            # already gone
 
 
 def _tail(output: str) -> str:
@@ -71,6 +98,17 @@ def _tail(output: str) -> str:
 
 
 # --- the temporary copy ----------------------------------------------------------------------
+
+
+def _write(guide: Path, path: Path, text: str) -> None:
+    """Write a file of the copy. A link in it may still lead to the author's files: a linked
+    file is replaced, and a linked directory outside the copy is refused."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.parent.resolve().is_relative_to(guide.resolve()):
+        raise PreviewError(f"{path.parent.relative_to(guide)} is a link out of the guide; the preview cannot add to it")
+    if path.is_symlink():
+        path.unlink()
+    path.write_text(text)
 
 
 def _copy_file(src: Path, dest: Path) -> None:
@@ -84,12 +122,13 @@ def copy_guide(root: Path, dest: Path) -> tuple[Path, Path]:
     if guidecfg.embedded_front_page(root) is None or top is None:
         guide = dest / "guide"
         shutil.copytree(root, guide, symlinks=True,
-                        ignore=lambda folder, names: [n for n in names if n in SKIP] if Path(folder) == root else [])
+                        ignore=lambda folder, names: [n for n in names if n in SKIP_ANYWHERE
+                                                      or Path(folder) == root and n in SKIP])
         return guide, guide
     top = top.resolve()
     prefix = root.resolve().relative_to(top)
     listed = subprocess.run(["git", "-C", str(top), "ls-files", "-co", "--exclude-standard", "-z"], check=True,
-                            capture_output=True).stdout
+                            capture_output=True, env=_environment()).stdout
     host = dest / "host"
     for raw in filter(None, listed.split(b"\0")):
         rel = Path(os.fsdecode(raw))
@@ -105,7 +144,7 @@ def copy_guide(root: Path, dest: Path) -> tuple[Path, Path]:
 def _placeholders(guide: Path) -> None:
     """What create has not written yet when it asks about a drafted theme."""
     if not (guide / "baseline.yaml").is_file():
-        (guide / "baseline.yaml").write_text(yaml.safe_dump({"captured": "2026-01-01", "sources": [
+        _write(guide, guide / "baseline.yaml", yaml.safe_dump({"captured": "2026-01-01", "sources": [
             {"id": "sample", "repo": "https://example.com/sample", "commit": "0" * 40}]}))
     front = guidecfg.embedded_front_page(guide)
     if front is not None and not front.is_file():
@@ -119,6 +158,8 @@ def place_theme(guide: Path, stage: Path) -> None:
     staged = Path(stage) / project_theme.THEME_DIR
     if not (staged / "theme.yaml").is_file():
         raise PreviewError(f"{staged / 'theme.yaml'} not found; stage a pack first")
+    if (guide / project_theme.THEME_DIR).is_symlink():
+        (guide / project_theme.THEME_DIR).unlink()
     shutil.rmtree(guide / project_theme.THEME_DIR, ignore_errors=True)
     shutil.copytree(staged, guide / project_theme.THEME_DIR)
     path = guide / "guide.yaml"
@@ -126,12 +167,14 @@ def place_theme(guide: Path, stage: Path) -> None:
     data.pop("theme", None)
     if isinstance(data.get("branding"), dict):
         data["branding"] = {k: v for k, v in data["branding"].items() if k not in ("theme", "color")}
-    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+    _write(guide, path, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
     script = guide / project_theme.HOOK_FILE
     if data.get("format") == "gfm" and script.is_file() and not project_theme.HOOK_RE.search(script.read_text()):
         lines = script.read_text().rstrip("\n").split("\n")     # evolve asks the author for the real one
         lines.insert(len(lines) - 1, 'uv run --quiet tools/guide/theme.py apply-gfm "$out"')
-        script.write_text("\n".join(lines) + "\n")
+        mode = script.stat().st_mode
+        _write(guide, script, "\n".join(lines) + "\n")
+        script.chmod(mode)
 
 
 # --- pages ------------------------------------------------------------------------------------
@@ -149,7 +192,8 @@ def built_page(guide: Path, adapter: guidecfg.Adapter, page: Path) -> list[Path]
     if adapter.format == "antora":                  # modules/<module>/pages/<path>.adoc
         module, inner = rel.parts[1], Path(*rel.parts[3:]).with_suffix(".html")
         base = Path(_antora_component(guide)[0])
-        return [base / inner if module == "ROOT" else base / module / inner]
+        built = base / inner if module == "ROOT" else base / module / inner
+        return [built, built.with_suffix("") / "index.html"]        # html_extension_style: indexify
     return [rel.with_suffix(".html"), rel.with_suffix("") / "index.html"]
 
 
@@ -167,8 +211,8 @@ def content_page(guide: Path, adapter: guidecfg.Adapter) -> Path | None:
     return pages[0] if pages else None
 
 
-def _append_nav(path: Path, line: str) -> None:
-    path.write_text(path.read_text().rstrip("\n") + "\n" + line + "\n")
+def _append_nav(guide: Path, path: Path, line: str) -> None:
+    _write(guide, path, path.read_text().rstrip("\n") + "\n" + line + "\n")
 
 
 def add_sample(guide: Path, adapter: guidecfg.Adapter) -> Path:
@@ -179,15 +223,14 @@ def add_sample(guide: Path, adapter: guidecfg.Adapter) -> Path:
         page = root / "modules" / "ROOT" / "pages" / SAMPLES[fmt]
         nav = next((root / rel for rel in _antora_component(guide)[1].get("nav") or []), None)
         if nav is not None and nav.is_file():
-            _append_nav(nav, f"\n* {SAMPLE_TITLE}\n** xref:ROOT:{SAMPLES[fmt]}[{SAMPLE_TITLE}]")
+            _append_nav(guide, nav, f"\n* {SAMPLE_TITLE}\n** xref:ROOT:{SAMPLES[fmt]}[{SAMPLE_TITLE}]")
     else:
         page = root / SAMPLES[fmt]
         if fmt == "gfm":                            # SUMMARY.md is the order the PDF is assembled in
-            _append_nav(root / "SUMMARY.md", f"- [{SAMPLE_TITLE}]({SAMPLES[fmt]})")
+            _append_nav(guide, root / "SUMMARY.md", f"- [{SAMPLE_TITLE}]({SAMPLES[fmt]})")
         else:
             _add_mkdocs_nav(guide / "mkdocs.yml", SAMPLES[fmt])
-    page.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, page)
+    _write(guide, page, source.read_text())
     return page
 
 
@@ -210,7 +253,7 @@ def _add_mkdocs_nav(path: Path, name: str) -> None:
         end = i + 1
     indent = "  " if indent is None else indent
     lines.insert(end, f"{indent}- {name}")
-    path.write_text("\n".join(lines) + "\n")
+    _write(path.parent, path, "\n".join(lines) + "\n")
 
 
 def _start_page(site: Path) -> Path:
@@ -233,7 +276,7 @@ def _git(top: Path, *args: str) -> None:
     """git in the copy, independent of the author's settings (identity, signing, hooks, ignores)."""
     git = ["git", "-C", str(top), "-c", "user.name=cc-guide preview", "-c", "user.email=preview@example.com",
            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null"]
-    proc = subprocess.run([*git, *args], capture_output=True, text=True)
+    proc = subprocess.run([*git, *args], capture_output=True, text=True, env=_environment())
     if proc.returncode:
         raise PreviewError(f"git {args[0]} in the temporary copy failed:\n{_tail(proc.stderr)}")
 
@@ -283,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that the copy goes, too
     try:
         for image in preview(args.root, args.stage, args.out):
             print(image)

@@ -146,6 +146,14 @@ def test_theme_with_a_dark_default_scheme(render_fixture_guide):
     assert "a:hover, [data-md-color-scheme=\"slate\"] .md-typeset a:focus { color: #ffafd6; }" in css   # shade 1.25
 
 
+@pytest.mark.parametrize("scheme,name,link", [("light", "default", "#4051b5"), ("dark", "slate", "#5488e8")])
+def test_links_keep_materials_color_without_an_accent(render_fixture_guide, scheme, name, link):
+    # Material derives the link color from the header color, which may be the color of the page.
+    env = themed_env(render_fixture_guide, scheme=scheme, colors={"header_background": "#ffffff"}, alternate={})
+    (rule,) = [line for line in stylesheet(env).splitlines() if line.startswith(f'[data-md-color-scheme="{name}"] {{')]
+    assert f"--md-typeset-a-color: {link};" in rule and "accent-fg-color" not in rule
+
+
 def test_theme_without_fonts_keeps_the_font_setting(render_fixture_guide):
     env = themed_env(render_fixture_guide, {"font": {"text": "Lato"}}, fonts={}, pdf={}, alternate={})
     assert env.conf["theme"]["font"] == {"text": "Lato"} and len(env.conf["theme"]["palette"]) == 1
