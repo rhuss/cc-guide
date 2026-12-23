@@ -3,6 +3,8 @@
 #   own         a hand-written theme in every format: colors, fonts, logo, PDF, no
 #               third-party font request, repeatable builds (US1; SC-001, SC-003, SC-007)
 #   regression  guides without a theme build exactly as before the feature (US2, SC-002)
+#   catalog     the built-in packs equal the looks they stand for (FR-014), and packs from a
+#               test catalog are adopted, switched, and updated (US3, US4)
 #   usage: bash tests/adapters/test_themes.sh [part...]        (default: all parts)
 # Env: CC_GUIDE_NODE_MODULES=<dir> reuses a prepared node_modules (see scaffold.sh);
 #      BASELINE_REF=<commit> the plugin before the feature (default a18526c; needs a full clone);
@@ -12,7 +14,7 @@ set -uo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 BASELINE_REF=${BASELINE_REF:-a18526c}
 THEMES=$REPO/tests/fixtures/themes
-PARTS=${*:-own regression}
+PARTS=${*:-own regression catalog}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cc-guide-themes.XXXXXX")
 log=$tmp/make.log
 fail=0
@@ -247,6 +249,130 @@ if wants regression && baseline_plugin; then
   unchanged antora-neutral antora "$NEUTRAL"
   unchanged mkdocs-plain mkdocs ""
   unchanged gfm-plain gfm ""
+fi
+
+# --- catalog: built-in packs, adoption, switching, updating (US3, US4) -----------------------
+pack() { uv run --quiet "$REPO/guide/toolkit/themepack.py" "$@"; }
+# adopt <guide dir> <pack> [stage options...]: stage and apply.
+adopt() {
+  local dir=$1 name=$2; shift 2
+  rm -rf "$tmp/stage"
+  pack stage --root "$dir" --pack "$name" --out "$tmp/stage" "$@" >"$tmp/stage.log" 2>&1 \
+    && pack apply --stage "$tmp/stage" >>"$tmp/stage.log" 2>&1
+}
+# build_pdf <name> <guide dir>: make clean and make pdf with a fixed time.
+build_pdf() {
+  if ! (make -C "$2" clean && SOURCE_DATE_EPOCH=$EPOCH make -C "$2" pdf) >"$log" 2>&1; then
+    failed "$1: make pdf"; tail -30 "$log"; return 1
+  fi
+}
+# keep_build <guide dir> <dest>
+keep_build() { rm -rf "$2"; mkdir -p "$2"; cp -R "$1/build/site" "$2/site"; cp "$(the_pdf "$1")" "$2/guide.pdf"; }
+# same_look <name> <guide dir> <site a> <site b>: every page renders to the same image.
+same_look() {
+  local page n=0 out
+  while read -r page; do
+    n=$((n + 1))
+    node "$REPO/tests/adapters/measure_theme.mjs" --shot "$2" "$3/$page" "$tmp/a.png" \
+      && node "$REPO/tests/adapters/measure_theme.mjs" --shot "$2" "$4/$page" "$tmp/b.png" \
+      && out=$(pdfpy --images "$tmp/a.png" "$tmp/b.png" 2>&1) || { failed "$1: $page: ${out:-no screenshot}"; return; }
+  done < <(cd "$3" && find . -name '*.html' ! -path '*/_exports/*' | sort)
+  if [[ $n -gt 0 ]]; then pass "$1 ($n pages)"; else failed "$1: no pages"; fi
+}
+
+if wants catalog; then
+  EPOCH=$(date +%s)
+  catalog=$tmp/catalog
+  if pack index "$THEMES/packs" --out "$catalog" >"$log" 2>&1; then pass "index builds the test catalog"; else failed "index"; cat "$log"; fi
+  export CC_GUIDE_THEME_CATALOG=$catalog
+
+  # FR-014, Antora: base against `theme: stock`, neutral against `theme: neutral`.
+  dir=$tmp/builtin-antora
+  LOGO="branding:
+  wordmark: Example Guide
+  footer: none"
+  if scaffold antora "$dir"; then
+    for look in stock neutral; do
+      name=$look; [[ $look == stock ]] && name=base
+      set_block "$dir" theme ""; rm -rf "$dir/theme"
+      set_block "$dir" branding "$LOGO
+  theme: $look"
+      build_pdf "antora $look" "$dir" && keep_build "$dir" "$tmp/look-$look"
+      set_block "$dir" branding "$LOGO"
+      if adopt "$dir" "$name" && build_pdf "antora adopted $name" "$dir"; then
+        if [[ $name == base ]]; then
+          same_site "antora: adopted base gives the same site as theme: stock (FR-014)" "$tmp/look-$look/site" "$dir/build/site"
+        else
+          same_look "antora: adopted neutral renders like theme: neutral (FR-014)" "$dir" "$tmp/look-$look/site" "$dir/build/site"
+          same_site "antora: the same font files are served" "$tmp/look-$look/site/_/font" "$dir/build/site/_/theme/fonts"
+        fi
+        same_pdf "antora: adopted $name prints the same PDF as theme: $look" "$tmp/look-$look/guide.pdf" "$(the_pdf "$dir")"
+      else
+        failed "antora: adopt $name"; tail -5 "$tmp/stage.log"
+      fi
+    done
+  fi
+
+  # FR-014, MkDocs and gfm: base against no theme; neutral is mapped and builds.
+  for fmt in mkdocs gfm; do
+    dir=$tmp/builtin-$fmt
+    scaffold "$fmt" "$dir" || continue
+    build_pdf "$fmt without a theme" "$dir" && keep_build "$dir" "$tmp/look-$fmt"
+    if adopt "$dir" base && build_pdf "$fmt adopted base" "$dir"; then
+      same_site "$fmt: adopted base gives the same site as no theme (FR-014)" "$tmp/look-$fmt/site" "$dir/build/site"
+      same_pdf "$fmt: adopted base prints the same PDF as no theme" "$tmp/look-$fmt/guide.pdf" "$(the_pdf "$dir")"
+    else
+      failed "$fmt: adopt base"; tail -5 "$tmp/stage.log"
+    fi
+    if adopt "$dir" neutral && build_pdf "$fmt adopted neutral" "$dir" && got=$(probe "$fmt" "$dir"); then
+      expect "$fmt: adopted neutral uses the Red Hat fonts, links #0066cc, no remote request" "$got" 'd["linkColor"] == "rgb(0, 102, 204)" and d["bodyFont"].startswith("\"Red Hat Text\"") and "Red Hat Display" in d["loaded"] and d["remoteRequests"] == 0'
+      grep -q 'variant: mapped' "$dir/guide.yaml" && pass "$fmt: the origin records neutral as mapped" || failed "$fmt: origin of neutral"
+    else
+      failed "$fmt: adopt neutral"; tail -5 "$tmp/stage.log"
+    fi
+  done
+
+  # US3: a pack from the catalog, mapped for MkDocs. US4: switch, update, and refuse.
+  dir=$tmp/builtin-mkdocs
+  if adopt "$dir" both && build_pdf "mkdocs adopted both" "$dir" && got=$(probe mkdocs "$dir"); then
+    expect "mkdocs: switched to a catalog pack without editing a file (SC-004)" "$got" 'd["headerBackground"] == "rgb(43, 29, 26)" and d["linkColor"] == "rgb(168, 58, 38)" and d["bodyFont"].startswith("Karla")'
+    grep -q 'data-md-color-scheme="slate"' "$dir/build/site/index.html" && pass "mkdocs: the second scheme has a toggle" || failed "mkdocs: scheme toggle"
+    ls "$dir/theme/fonts" | grep -q RedHat && failed "mkdocs: fonts of the old pack left behind" || pass "mkdocs: the old pack's files are gone"
+  else
+    failed "mkdocs: adopt both"; tail -5 "$tmp/stage.log"
+  fi
+  cp -R "$THEMES/packs" "$tmp/packs"
+  sed -i.bak -e 's/^version: 1.2.0/version: 1.3.0/' "$tmp/packs/both/pack.yaml"
+  sed -i.bak -e 's/#a83a26/#7a2f8f/' "$tmp/packs/both/intent.yaml"
+  rm -f "$tmp/packs/both"/*.bak
+  pack index "$tmp/packs" --out "$tmp/catalog2" >/dev/null
+  export CC_GUIDE_THEME_CATALOG=$tmp/catalog2
+  [[ $(pack status --root "$dir") == "update both 1.2.0 1.3.0" ]] && pass "status names the pack and both versions" || failed "status: $(pack status --root "$dir")"
+  sed -i.bak -e 's/^  header_background: .*/  header_background: "#003344"/' "$dir/theme/theme.yaml" && rm -f "$dir/theme/theme.yaml.bak"
+  if adopt "$dir" both; then
+    failed "an update replaced a file the author changed without asking"
+  elif grep -q 'theme.yaml: changed since it was adopted; choose --keep theme.yaml or --take theme.yaml' "$tmp/stage.log"; then
+    pass "an update asks about the file the author changed (FR-030)"
+  else
+    failed "update without a decision"; cat "$tmp/stage.log"
+  fi
+  if pack apply --stage "$tmp/stage" --take theme.yaml >"$log" 2>&1 && build_pdf "mkdocs updated both" "$dir" && got=$(probe mkdocs "$dir"); then
+    expect "mkdocs: the taken update shows" "$got" 'd["linkColor"] == "rgb(122, 47, 143)" and d["headerBackground"] == "rgb(43, 29, 26)"'
+  else
+    failed "apply --take"; tail -5 "$log"
+  fi
+  # A pack whose archive no longer matches the index.
+  printf 'x' >> "$tmp/packs/both/fonts/Karla-OFL.txt"
+  pack index "$tmp/packs" --out "$tmp/catalog3" >/dev/null && cp "$tmp/catalog3/both-1.3.0.zip" "$tmp/catalog2/"
+  before=$(git -C "$dir" status --porcelain; cat "$dir/guide.yaml")
+  if adopt "$dir" both; then
+    failed "a tampered pack was adopted"
+  elif grep -q 'pack both does not match the catalog index' "$tmp/stage.log" && [[ $(git -C "$dir" status --porcelain; cat "$dir/guide.yaml") == "$before" ]]; then
+    pass "a pack that does not match the index is refused, and the guide is unchanged (FR-026)"
+  else
+    failed "tampered pack"; cat "$tmp/stage.log"
+  fi
+  unset CC_GUIDE_THEME_CATALOG
 fi
 
 finish

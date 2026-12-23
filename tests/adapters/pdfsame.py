@@ -4,12 +4,14 @@ every page renders to the same image. File metadata does not count.
   uv run --no-project --with pypdfium2 --with pillow python tests/adapters/pdfsame.py A.pdf B.pdf
   ... pdfsame.py --color A.pdf PAGE '#rrggbb'    share of the page's pixels in that color (0 to 1)
 
+  ... pdfsame.py --images A.png B.png            two screenshots
+
 Exits 1 and names the first page that differs.
 """
 import sys
 
 import pypdfium2 as pdfium
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 SCALE = 1.5
 
@@ -31,7 +33,10 @@ def main(argv: list[str]) -> int:
     if argv[0] == "--color":
         print(f"{color_share(argv[1], int(argv[2]), argv[3]):.4f}")
         return 0
-    a, b = (pages(path) for path in argv)
+    if argv[0] == "--images":
+        a, b = ([Image.open(path).convert("RGB")] for path in argv[1:])
+    else:
+        a, b = (pages(path) for path in argv)
     if len(a) != len(b):
         print(f"{len(a)} pages against {len(b)}")
         return 1

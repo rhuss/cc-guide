@@ -581,3 +581,319 @@ def test_cli_list_without_a_catalog(tmp_path, monkeypatch, capsys):
     out, err = capsys.readouterr()
     assert [p["name"] for p in json.loads(out)["builtin"]] == ["base", "neutral"]
     assert err.startswith("catalog unreachable: ") and err.count("\n") == 1
+
+
+# --- status and per-file updates (T025, FR-030) ------------------------------------------------------------
+
+
+def next_catalog(packs: Path, tmp_path: Path, name: str = "both", version: str = "1.3.0", change=None) -> Path:
+    """A catalog in which one pack has a newer version; change(pack_dir) edits its files."""
+    edit(packs / name / "pack.yaml", lambda d: d.update(version=version))
+    if change:
+        change(packs / name)
+    out = tmp_path / f"catalog-{version}"
+    themepack.build_index(packs, out)
+    return out
+
+
+def status_of(root: Path, location) -> str:
+    return str(themepack.status(root, themepack.Catalog(str(location))))
+
+
+def recolor(pack: Path) -> None:
+    path = pack / "variants" / "antora" / "theme.yaml"
+    path.write_text(path.read_text().replace("#a83a26", "#7a2f8f"))
+
+
+def test_status(guide, tmp_path, catalog, packs):
+    root = guide()
+    assert status_of(root, catalog) == "none"
+    adopt(root, "both", tmp_path, catalog)
+    assert status_of(root, catalog) == "current"
+    assert status_of(root, next_catalog(packs, tmp_path)) == "update both 1.2.0 1.3.0"
+    assert status_of(root, next_catalog(packs, tmp_path, version="1.1.9")) == "current"
+    assert status_of(root, tmp_path / "none").startswith("unknown both catalog unreachable: ")
+    shutil.rmtree(packs / "both")
+    themepack.build_index(packs, tmp_path / "without")
+    assert status_of(root, tmp_path / "without") == "unknown both no longer in the catalog"
+
+
+def test_status_of_a_hand_written_theme(guide, tmp_path):
+    root = guide()
+    shutil.copytree(PACKS.parent / "plain" / "shared", root / "theme")
+    shutil.copy(PACKS.parent / "plain" / "antora" / "theme.yaml", root / "theme" / "theme.yaml")
+    assert status_of(root, tmp_path / "none") == "hand-written"
+
+
+def test_status_of_a_builtin_pack_never_reads_the_catalog(guide, tmp_path, monkeypatch):
+    root = guide()
+    adopt(root, "neutral", tmp_path)
+    assert status_of(root, tmp_path / "none") == "current"
+    newer = tmp_path / "themes"
+    shutil.copytree(BUILTIN, newer)
+    edit(newer / "neutral" / "pack.yaml", lambda d: d.update(version="1.1.0"))
+    monkeypatch.setattr(themepack, "THEMES_DIR", newer)
+    assert status_of(root, tmp_path / "none") == "update neutral 1.0.0 1.1.0"
+
+
+def test_update_without_author_changes(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    newer = next_catalog(packs, tmp_path, change=recolor)
+    staged = put(root, "both", tmp_path, newer)
+    (change,) = themepack.diff(staged.dir)
+    assert (change.path, change.kind, change.author_changed) == ("theme.yaml", "changed", False)
+    assert change.text == "colors.accent: #a83a26 -> #7a2f8f"
+    themepack.apply(staged.dir)
+    assert theme.load(root).colors["accent"] == "#7a2f8f" and guidecfg.load_guide(root).theme.version == "1.3.0"
+    assert status_of(root, newer) == "current" and guidecfg.validate(root)[0] == []
+
+
+def change_header(root: Path) -> None:
+    path = root / "theme" / "theme.yaml"
+    path.write_text(path.read_text().replace('"#2b1d1a"', '"#003344"'))
+
+
+def test_a_changed_file_needs_a_decision(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    change_header(root)
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=recolor))
+    (change,) = themepack.diff(staged.dir)
+    assert change.author_changed and "colors.header_background: #003344 -> #2b1d1a" in change.text
+    before = snapshot(root)
+    assert refused(lambda: themepack.apply(staged.dir)) == \
+        "theme.yaml: changed since it was adopted; choose --keep theme.yaml or --take theme.yaml"
+    assert "exclude each other" in refused(lambda: themepack.apply(staged.dir, {"theme.yaml"}, {"theme.yaml"}))
+    assert "not a file you changed" in refused(lambda: themepack.apply(staged.dir, {"fonts/Karla-OFL.txt"}))
+    assert snapshot(root) == before
+
+
+def test_take_the_new_file(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    change_header(root)
+    adopt(root, "both", tmp_path, next_catalog(packs, tmp_path, change=recolor), take={"theme.yaml"})
+    assert theme.load(root).colors["header_background"] == "#2b1d1a" and theme.load(root).colors["accent"] == "#7a2f8f"
+
+
+def test_a_kept_file_stays_the_authors(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    change_header(root)
+    newer = next_catalog(packs, tmp_path, change=recolor)
+    adopt(root, "both", tmp_path, newer, keep={"theme.yaml"})
+    assert theme.load(root).colors["header_background"] == "#003344"
+    assert guidecfg.load_guide(root).theme.version == "1.3.0" and status_of(root, newer) == "current"
+    # The next update asks again: the origin holds the new variant's checksums.
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, version="1.4.0"))
+    assert [(c.path, c.author_changed) for c in themepack.diff(staged.dir)] == [("theme.yaml", True)]
+
+
+def add_sheet(pack: Path) -> None:
+    """The variant gets a stylesheet of its own."""
+    path = pack / "variants" / "antora"
+    (path / "extra.css").write_text("hr { border: 0; }\n")
+    (path / "theme.yaml").write_text((path / "theme.yaml").read_text() + "stylesheets: [extra.css]\n")
+
+
+def test_a_file_the_new_version_drops(guide, tmp_path, catalog, packs):
+    root = guide()
+    first = next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path, version="1.2.1", change=add_sheet)
+    newer = next_catalog(packs, tmp_path)
+    adopt(root, "both", tmp_path, first)
+    adopt(root, "both", tmp_path, newer)
+    assert not (root / "theme" / "extra.css").exists()                      # not changed: removed
+
+    adopt(root, "both", tmp_path, first)
+    (root / "theme" / "extra.css").write_text("hr { color: red; }\n")
+    staged = put(root, "both", tmp_path, newer)
+    assert ("extra.css", "removed", True) in [(c.path, c.kind, c.author_changed) for c in themepack.diff(staged.dir)]
+    assert "extra.css: changed since" in refused(lambda: themepack.apply(staged.dir))
+    themepack.apply(staged.dir, keep={"extra.css"})
+    assert (root / "theme" / "extra.css").read_text() == "hr { color: red; }\n"
+    adopt(root, "both", tmp_path, newer, take={"extra.css"})
+    assert not (root / "theme" / "extra.css").exists()
+
+
+def test_a_kept_file_that_breaks_the_merged_theme_is_refused(guide, tmp_path, packs):
+    root = guide()
+    first = next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path, version="1.2.1", change=add_sheet)
+    adopt(root, "both", tmp_path, first)
+    change_header(root)
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path))     # drops extra.css
+    before = snapshot(root)
+    assert refused(lambda: themepack.apply(staged.dir, keep={"theme.yaml"})) == \
+        "theme/theme.yaml:stylesheets[0]: file not found: extra.css"
+    assert snapshot(root) == before
+
+
+def test_a_file_the_author_deleted(guide, tmp_path, catalog):
+    root = guide("mkdocs")
+    adopt(root, "both", tmp_path, catalog)
+    (root / "theme" / "fonts" / "Karla-OFL.txt").unlink()
+    staged = put(root, "both", tmp_path, catalog)
+    assert [(c.path, c.kind, c.author_changed) for c in themepack.diff(staged.dir)] == [
+        ("fonts/Karla-OFL.txt", "added", True)]
+    themepack.apply(staged.dir, take={"fonts/Karla-OFL.txt"})
+    assert guidecfg.validate(root)[0] == []
+
+
+def test_switch_to_another_pack(guide, tmp_path, catalog):
+    root = guide()
+    adopt(root, "neutral", tmp_path)
+    adopt(root, "antora-only", tmp_path, catalog)
+    assert sorted(p.name for p in (root / "theme" / "fonts").iterdir()) == ["Karla-OFL.txt", "Karla-VF.woff2"]
+    assert (root / "guide.yaml").read_text().count("\ntheme:") == 1
+    assert guidecfg.load_guide(root).theme.pack == "antora-only" and guidecfg.validate(root)[0] == []
+
+
+def test_a_hand_written_theme_is_replaced_only_on_request(guide, tmp_path, catalog):
+    root = guide()
+    shutil.copytree(PACKS.parent / "plain" / "shared", root / "theme")
+    shutil.copy(PACKS.parent / "plain" / "antora" / "theme.yaml", root / "theme" / "theme.yaml")
+    staged = put(root, "both", tmp_path, catalog)
+    mine = {c.path for c in themepack.diff(staged.dir) if c.author_changed}
+    assert mine == {"theme.yaml", "extra.css", "img/dots.svg", "fonts/SpaceGrotesk-OFL.txt",
+                    "fonts/SpaceGrotesk-VF.woff2"}
+    refused(lambda: themepack.apply(staged.dir))
+    themepack.apply(staged.dir, take=mine)
+    assert guidecfg.validate(root)[0] == [] and not (root / "theme" / "extra.css").exists()
+
+
+def test_declining_changes_nothing(guide, tmp_path, catalog, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, catalog)
+    before = snapshot(root)
+    themepack.diff(put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=recolor)).dir)
+    themepack.diff(put(root, "neutral", tmp_path).dir)
+    assert snapshot(root) == before
+
+
+# --- migration (T026, FR-016) ------------------------------------------------------------------------------
+
+BRANDING = """
+# How the guide looks
+branding:
+  wordmark: Guide      # the logo text
+{lines}  # the footer stays empty
+  footer: none
+drift:
+  schedule: "off"
+"""
+
+
+@pytest.mark.parametrize("lines,pack,accent", [
+    ("  theme: neutral\n", "neutral", None),
+    ("  theme: neutral   # red rule\n  color: \"#3E8635\"  # green\n", "neutral", "#3e8635"),
+    ("  theme: stock\n", "base", None),
+    ("  color: \"#3e8635\"\n", "base", "#3e8635"),
+])
+def test_migrate(guide, tmp_path, lines, pack, accent):
+    root = guide(extra=BRANDING.format(lines=lines))
+    before = snapshot(root)
+    staged = themepack.migrate(root, tmp_path / "stage")
+    assert staged.pack == pack and snapshot(root) == before
+    themepack.apply(staged.dir)
+    text = (root / "guide.yaml").read_text()
+    assert BRANDING.format(lines="") in text and GUIDE.format(fmt="antora") in text
+    migrated = theme.load(root)
+    assert migrated.colors.get("accent") == accent
+    assert migrated.colors.get("accent_hover") == (theme.shade(accent, 0.75) if accent else None)
+    assert bool(migrated.fonts) is (pack == "neutral") and guidecfg.validate(root) == ([], [])
+    assert guidecfg.load_guide(root).branding == {"wordmark": "Guide", "footer": "none"}
+    # The accent is the author's: an update of the pack asks before it goes.
+    changes = themepack.diff(put(root, pack, tmp_path).dir)
+    assert [(c.path, c.author_changed) for c in changes] == ([("theme.yaml", True)] if accent else [])
+
+
+def test_migrate_a_guide_that_already_has_a_theme(guide, tmp_path):
+    root = guide(extra=BRANDING.format(lines="  theme: neutral\n"))
+    shutil.copytree(PACKS.parent / "plain" / "shared", root / "theme")
+    shutil.copy(PACKS.parent / "plain" / "antora" / "theme.yaml", root / "theme" / "theme.yaml")
+    before = snapshot(root / "theme")
+    staged = themepack.migrate(root, tmp_path / "stage")
+    assert themepack.diff(staged.dir) == []
+    themepack.apply(staged.dir)
+    assert snapshot(root / "theme") == before and guidecfg.validate(root)[0] == []
+    assert guidecfg.load_guide(root).theme is None
+
+
+def test_nothing_to_migrate(guide, tmp_path):
+    root = guide(extra=BRANDING.format(lines=""))
+    assert "nothing to migrate" in refused(lambda: themepack.migrate(root, tmp_path / "stage"))
+
+
+def test_a_branding_block_in_flow_style_is_not_guessed_at(guide, tmp_path):
+    root = guide(extra="branding: {wordmark: Guide, theme: neutral}\n")
+    assert "cannot be edited as text" in refused(lambda: themepack.migrate(root, tmp_path / "stage"))
+
+
+# --- drafting (T028, FR-028) ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def draft(guide, tmp_path, catalog):
+    root = guide("gfm")
+    return root, put(root, "low-contrast", tmp_path, catalog)
+
+
+def test_fill_a_gap(draft):
+    root, staged = draft
+    assert staged.variant == "drafted" and staged.fillable == ["accent"]
+    filled = themepack.fill(staged.dir, {"accent": "#1F6FA8"})
+    assert filled.gaps == [] and filled.variant == "drafted"
+    themepack.fill(staged.dir, {"accent": "#1f6fa9"})                       # a new proposal for the same option
+    themepack.apply(staged.dir)
+    drafted = theme.load(root)
+    assert drafted.colors["accent"] == "#1f6fa9" and drafted.pdf["accent"] == "#1f6fa9"
+    origin = guidecfg.load_guide(root).theme
+    assert origin.variant == "drafted"
+    assert origin.files["theme.yaml"] == themepack._sha((root / "theme/theme.yaml").read_bytes())
+
+
+def test_fill_refuses_other_options_and_bad_values(draft):
+    _, staged = draft
+    before = snapshot(staged.dir)
+    assert refused(lambda: themepack.fill(staged.dir, {"text": "#112233"})) == \
+        "text: not an option the mapping left open (open: accent)"
+    assert refused(lambda: themepack.fill(staged.dir, {"accent": "blue"})) == \
+        "theme/theme.yaml:colors.accent: must be a #rrggbb color (got blue)"
+    assert snapshot(staged.dir) == before
+
+
+def test_apply_with_an_open_gap_keeps_the_backends_default(draft):
+    root, staged = draft
+    themepack.apply(staged.dir)
+    assert "accent" not in theme.load(root).colors and guidecfg.validate(root)[0] == []
+
+
+def test_fill_the_second_scheme(guide, tmp_path, packs):
+    def darken(pack):
+        edit(pack / "intent.yaml", lambda d: d["alternate"].update(text="#443322"))
+        edit(pack / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
+    root = guide("mkdocs")
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=darken))
+    assert staged.fillable == ["alternate.text"]
+    themepack.apply(themepack.fill(staged.dir, {"alternate.text": "#eeddcc"}).dir)
+    assert theme.load(root).alternate["text"] == "#eeddcc"
+
+
+def test_a_drafted_update_shows_the_current_value_next_to_the_draft(draft, tmp_path, packs):
+    root, staged = draft
+    themepack.apply(themepack.fill(staged.dir, {"accent": "#1f6fa8"}).dir)
+    newer = next_catalog(packs, tmp_path, "low-contrast", "1.1.0")
+    again = put(root, "low-contrast", tmp_path, newer)
+    assert again.variant == "drafted" and again.fillable == ["accent"]
+    themepack.fill(again.dir, {"accent": "#0f5f98"})
+    (change,) = themepack.diff(again.dir)
+    assert not change.author_changed and "colors.accent: #1f6fa8 -> #0f5f98" in change.text
+    themepack.apply(again.dir)
+    assert guidecfg.load_guide(root).theme.version == "1.1.0"
+
+
+def test_cli_fill(draft, capsys):
+    _, staged = draft
+    assert themepack.main(["fill", "--stage", str(staged.dir), "accent=#888888"]) == 0
+    assert "theme/theme.yaml:colors.accent: warning: contrast 3.5:1" in capsys.readouterr().out
+    assert themepack.main(["fill", "--stage", str(staged.dir), "accent"]) == 2
