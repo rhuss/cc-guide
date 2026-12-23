@@ -1,5 +1,6 @@
 """Project themes (specs/010-theme-packs): adapter blocks, parsing, file scans, output, mapping."""
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -388,3 +389,195 @@ def test_a_font_needs_a_license_file_next_to_it(tmp_path):
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_plain_theme_files_pass(fmt, tmp_path):
     assert theme.check_files(plain(fmt, tmp_path / "theme"), "theme") == []
+
+
+# --- colors ------------------------------------------------------------------------------
+
+
+def test_contrast_ratios():
+    assert theme.contrast("#000000", "#ffffff") == pytest.approx(21)
+    assert theme.contrast("#ffffff", "#000000") == pytest.approx(21)
+    assert theme.contrast("#777777", "#ffffff") == pytest.approx(4.48, abs=0.005)
+    assert theme.contrast("#123456", "#123456") == 1
+
+
+def test_shade_and_mix():
+    assert theme.shade("#0066cc", 0.75) == "#004d99"      # rounds half up
+    assert theme.shade("#ff8040", 1.25) == "#ffa050"      # capped at 255
+    assert theme.mix("#000000", "#ffffff", 0.5) == "#808080"
+    assert theme.mix("#1f2a44", "#ffffff", 0) == "#1f2a44"
+
+
+# --- check_guide ---------------------------------------------------------------------------
+
+
+def make_guide(tmp_path, fmt="antora", guide: dict | None = None, **changes) -> Path:
+    """A guide with the plain theme of a format; changes replace top-level theme keys."""
+    root = tmp_path / "guide"
+    root.mkdir()
+    (root / "guide.yaml").write_text(yaml.safe_dump({"schema": 1, "title": "G", "format": fmt, **(guide or {})}))
+    base = plain(fmt, root / "theme")
+    if changes:
+        raw = yaml.safe_load((base / "theme.yaml").read_text())
+        raw.update(changes)
+        (base / "theme.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    if fmt == "gfm":
+        (root / "pandoc").mkdir()
+        (root / "pandoc" / "render.sh").write_text('uv run tools/guide/theme.py apply-gfm "$out"\n')
+    return root
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_check_guide_accepts_the_plain_theme(fmt, tmp_path):
+    assert theme.check_guide(make_guide(tmp_path, fmt)) == ([], [])
+
+
+def test_no_theme_and_no_guide_yaml(tmp_path):
+    assert theme.check_guide(tmp_path) == ([], [])
+    root = make_guide(tmp_path)
+    shutil.rmtree(root / "theme")
+    assert not theme.exists(root) and theme.check_guide(root) == ([], [])
+
+
+def test_origin_without_a_theme_file(tmp_path):
+    root = make_guide(tmp_path, guide={"theme": {"pack": "ember"}})
+    shutil.rmtree(root / "theme")
+    assert theme.check_guide(root)[0] == [("guide.yaml:theme", "theme/theme.yaml not found")]
+
+
+def test_adapter_without_theme_support(tmp_path):
+    root = make_guide(tmp_path)
+    (root / "tools" / "guide").mkdir(parents=True)
+    (root / "tools" / "guide" / "adapter.yaml").write_text("format: antora\nbranding: []\n")
+    assert theme.check_guide(root)[0] == [("theme/theme.yaml", "not supported by the antora adapter")]
+
+
+def test_theme_of_another_backend(tmp_path):
+    root = make_guide(tmp_path)
+    shutil.copy(THEMES / "plain" / "mkdocs" / "theme.yaml", root / "theme" / "theme.yaml")
+    assert theme.check_guide(root)[0] == [("theme/theme.yaml:adapter", "theme is for mkdocs, the guide uses antora")]
+
+
+def test_branding_colors_conflict_with_a_theme(tmp_path):
+    root = make_guide(tmp_path, guide={"branding": {"wordmark": "G", "theme": "neutral", "color": "#112233"}})
+    message = "colors and fonts come from theme/theme.yaml; run /guide:evolve --theme to migrate"
+    assert theme.check_guide(root)[0] == [("guide.yaml:branding.theme", message), ("guide.yaml:branding.color", message)]
+
+
+@pytest.mark.parametrize("script", [None, "echo done\n", '# uv run tools/guide/theme.py apply-gfm "$out"\n'])
+def test_gfm_needs_the_hook(script, tmp_path):
+    root = make_guide(tmp_path, "gfm")
+    path = root / "pandoc" / "render.sh"
+    path.unlink()
+    if script is not None:
+        path.write_text(script)
+    assert theme.check_guide(root)[0] == [
+        ("pandoc/render.sh", "does not apply the project theme; run /guide:evolve --theme")]
+
+
+@pytest.mark.parametrize("text", ["", "- a\n", "colors: [\n", "a: b: c\n"])
+def test_unreadable_theme_file(text, tmp_path):
+    root = make_guide(tmp_path)
+    (root / "theme" / "theme.yaml").write_text(text)
+    out, _ = theme.check_guide(root)
+    assert len(out) == 1 and out[0][0] == "theme/theme.yaml"
+
+
+def test_file_problems_are_reported(tmp_path):
+    root = make_guide(tmp_path)
+    (root / "theme" / "helper.js").write_text("")
+    assert theme.check_guide(root)[0] == [("theme/helper.js", "file type not allowed in a theme")]
+
+
+def test_contrast_warnings(tmp_path):
+    root = make_guide(tmp_path, colors={"text": "#777777", "accent": "#7fb2d9", "header_text": "#333333"})
+    out, warnings = theme.check_guide(root)
+    assert out == []
+    assert warnings == [        # unset values come from the adapter's defaults
+        ("theme/theme.yaml:colors.header_text", "contrast 1.4:1 of header_text on header_background is below 4.5:1"),
+        ("theme/theme.yaml:colors.accent", "contrast 2.2:1 of accent on page_background is below 4.5:1"),
+        ("theme/theme.yaml:colors.text", "contrast 4.4:1 of text on page_background is below 4.5:1")]
+
+
+def test_contrast_is_checked_per_scheme(tmp_path):
+    root = make_guide(tmp_path, "mkdocs", alternate={"text": "#222222", "page_background": "#111111"})
+    warnings = theme.check_guide(root)[1]
+    assert [loc for loc, _ in warnings] == ["theme/theme.yaml:alternate.accent", "theme/theme.yaml:alternate.text"]
+
+
+def test_mkdocs_palette_and_font_are_replaced(tmp_path):
+    root = make_guide(tmp_path, "mkdocs")
+    (root / "mkdocs.yml").write_text(
+        "site_name: !ENV [NAME, x]\ntheme:\n  name: material\n  palette: {primary: red}\n  font: {text: Lato}\n"
+        "markdown_extensions:\n  - x:\n      f: !!python/name:material.extensions.emoji.twemoji\n")
+    message = "replaced by the project theme"
+    assert theme.check_guide(root) == ([], [("mkdocs.yml:theme.palette", message), ("mkdocs.yml:theme.font", message)])
+    (root / "mkdocs.yml").write_text("theme: material\n")
+    assert theme.check_guide(root) == ([], [])
+
+
+# --- glyphs ------------------------------------------------------------------------------
+
+
+def test_glyph_problems_name_the_character_and_the_font(tmp_path):
+    root = make_guide(tmp_path, guide={"branding": {"wordmark": "Zu\u0308rich \u4e2d"}})
+    assert theme.glyph_problems(root) == [
+        ("guide.yaml:branding.wordmark", 'no glyph for "\u0308" (U+0308) in Space Grotesk'),
+        ("guide.yaml:branding.wordmark", 'no glyph for "\u4e2d" (U+4E2D) in Space Grotesk')]
+    assert theme.check_guide(root)[0] == theme.glyph_problems(root)
+
+
+def test_glyphs_use_the_body_font_without_a_heading_font(tmp_path):
+    root = make_guide(tmp_path, guide={"branding": {"logo_text": "\u4e2d"}}, fonts={"body": font()}, pdf={})
+    assert theme.glyph_problems(root) == [("guide.yaml:branding.logo_text", 'no glyph for "\u4e2d" (U+4E2D) in Karla')]
+
+
+def test_a_font_file_that_is_no_font(tmp_path):
+    root = make_guide(tmp_path)
+    (root / "theme" / "fonts" / "SpaceGrotesk-VF.woff2").write_bytes(b"not a font")
+    assert theme.check_guide(root)[0] == [("theme/fonts/SpaceGrotesk-VF.woff2", "not a readable font")]
+
+
+def test_glyph_check_without_fonttools_runs_the_script(tmp_path, monkeypatch):
+    root = make_guide(tmp_path, guide={"branding": {"wordmark": "\u4e2d"}})
+    expected = theme.glyph_problems(root)
+    calls = []
+    real = theme.subprocess.run
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return real([sys.executable, *cmd[3:]], **kwargs)
+
+    monkeypatch.setattr(theme, "_have_fonttools", lambda: False)
+    monkeypatch.setattr(theme.subprocess, "run", run)
+    assert theme.glyph_problems(root) == expected
+    assert calls == [["uv", "run", "--quiet", str(Path(theme.__file__).resolve()), "glyphs", "--root", str(root)]]
+
+
+def test_glyph_check_that_cannot_run_is_a_problem(tmp_path, monkeypatch):
+    root = make_guide(tmp_path)
+
+    def run(*args, **kwargs):
+        raise FileNotFoundError("uv")
+
+    monkeypatch.setattr(theme, "_have_fonttools", lambda: False)
+    monkeypatch.setattr(theme.subprocess, "run", run)
+    assert theme.glyph_problems(root) == [("theme/theme.yaml", "cannot check the fonts (uv)")]
+
+
+# --- CLI ----------------------------------------------------------------------------------
+
+
+def test_cli_validate(tmp_path, capsys):
+    root = make_guide(tmp_path)
+    assert theme.main(["validate", "--root", str(root)]) == 0
+    assert capsys.readouterr().out == "theme: OK\n"
+    (root / "theme" / "x.js").write_text("")
+    assert theme.main(["validate", "--root", str(root)]) == 1
+    assert capsys.readouterr().out == "theme/x.js: file type not allowed in a theme\n"
+
+
+def test_cli_validate_prints_warnings_and_passes(tmp_path, capsys):
+    root = make_guide(tmp_path, colors={"text": "#777777"})
+    assert theme.main(["validate", "--root", str(root)]) == 0
+    assert "theme/theme.yaml:colors.text: warning: contrast 4.4:1" in capsys.readouterr().out

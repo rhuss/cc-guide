@@ -16,13 +16,23 @@ Theme files are untrusted data. Only stylesheets, fonts, license texts, data fil
 images are allowed, no symbolic links, and neither a stylesheet nor an SVG file may
 refer to anything outside theme/ or carry code. The CSS scan is a tokenizer after CSS
 Syntax Level 3 and fails closed: what it cannot read is a problem.
+
+Usage:
+  uv run tools/guide/theme.py validate [--root DIR]
+      one `location: message` line per problem (exit 1), then `location: warning: ...` lines
+  uv run tools/guide/theme.py glyphs [--root DIR]
+      the font problems only (used by the scripts that run without fontTools)
 """
 from __future__ import annotations
 
+import argparse
 import json
+import math
 import os
 import posixpath
 import re
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -737,3 +747,274 @@ def check_files(base: Path, prefix: str) -> Pairs:
             for message in svg_problems(path, base):
                 add(rel, message)
     return out
+
+
+# --- colors ----------------------------------------------------------------------------
+
+MIN_CONTRAST = 4.5
+
+
+def _channels(color: str) -> list[int]:
+    if not COLOR_RE.fullmatch(color):
+        raise ValueError(f"not a #rrggbb color: {color!r}")
+    return [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def _hex(channels: list[float]) -> str:
+    """A color from channel values, rounded half up and capped at 255."""
+    return "#" + "".join(f"{min(255, int(c + 0.5)):02x}" for c in channels)
+
+
+def shade(color: str, factor: float) -> str:
+    """color with each channel times factor (0.75 gives the hover shade of spec 002)."""
+    return _hex([c * factor for c in _channels(color)])
+
+
+def mix(color: str, other: str, share: float) -> str:
+    """color with a share (0 to 1) of other mixed in."""
+    return _hex([a * (1 - share) + b * share for a, b in zip(_channels(color), _channels(other))])
+
+
+def contrast(a: str, b: str) -> float:
+    """The WCAG 2 contrast ratio of two colors, 1 to 21."""
+    def luminance(color: str) -> float:
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+                  for c in (v / 255 for v in _channels(color))]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def _ratio(value: float) -> str:
+    """A ratio for messages, rounded down, so a failing one never reads as 4.5:1."""
+    return f"{math.floor(value * 10) / 10}:1"
+
+
+# --- the theme of a guide -----------------------------------------------------------------
+
+MIGRATE_MSG = f"colors and fonts come from {THEME_FILE}; run /guide:evolve --theme to migrate"
+HOOK_FILE = "pandoc/render.sh"
+HOOK_RE = re.compile(r"^[^#\n]*theme\.py\"? apply-gfm\b", re.M)
+
+
+class _LenientLoader(yaml.SafeLoader):
+    """mkdocs.yml may hold tags such as !ENV and !!python/name:, which MkDocs resolves."""
+
+
+for _tag in ("!", "tag:yaml.org,2002:python/"):
+    _LenientLoader.add_multi_constructor(_tag, lambda loader, suffix, node: None)
+
+
+def _read_mapping(path: Path, loader: type = yaml.SafeLoader) -> dict:
+    """A YAML mapping, {} when the file is missing or unreadable."""
+    try:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _guide(root: Path) -> tuple[dict, str]:
+    """guide.yaml as a mapping and the guide's format."""
+    data = _read_mapping(Path(root) / "guide.yaml")
+    fmt = data.get("format")
+    return data, fmt if isinstance(fmt, str) else "antora"
+
+
+def guide_adapter(root: Path, fmt: str) -> AdapterTheme | None:
+    """The theme block of the guide's vendored adapter descriptor, or of the plugin's
+    source tree when the guide has none (tests)."""
+    for path in (Path(root) / "tools" / "guide" / "adapter.yaml",
+                 Path(__file__).resolve().parent.parent / "adapters" / fmt / "adapter.yaml"):
+        if path.is_file():
+            return load_adapter_theme(path)
+    return None
+
+
+def _load(root: Path, adapter: AdapterTheme) -> tuple[Theme | None, Pairs]:
+    base = Path(root) / THEME_DIR
+    try:
+        data = yaml.safe_load((base / "theme.yaml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as err:
+        return None, [(THEME_FILE, f"cannot be read as YAML ({_got(err)})")]
+    return parse(data, adapter, base)
+
+
+def load(root: Path) -> Theme:
+    """The project theme of a guide that passed check_guide. Raises ValueError otherwise."""
+    adapter = guide_adapter(root, _guide(root)[1])
+    if adapter is None:
+        raise ValueError(f"{THEME_FILE}: not supported by the guide's adapter")
+    theme, problems = _load(root, adapter)
+    if theme is None:
+        raise ValueError("\n".join(f"{loc}: {msg}" for loc, msg in problems))
+    return theme
+
+
+def sets_palette(theme: Theme) -> bool:
+    """True when a MkDocs theme replaces Material's palette (colors, or the dark scheme)."""
+    return not theme.empty and bool(theme.colors or theme.alternate or theme.scheme == "dark")
+
+
+def _warnings(root: Path, theme: Theme, adapter: AdapterTheme) -> Pairs:
+    out: Pairs = []
+    for key in ("colors", "alternate"):
+        values = getattr(theme, key)
+        for name, option in adapter.colors.items():
+            if option.contrast is None or not (name in values or option.contrast in values):
+                continue
+            back = adapter.colors[option.contrast]
+            pair = values.get(name, option.default), values.get(back.name, back.default)
+            if None not in pair and (ratio := contrast(*pair)) < MIN_CONTRAST:
+                out.append((f"{THEME_FILE}:{key}.{name}",
+                            f"contrast {_ratio(ratio)} of {name} on {back.name} is below {MIN_CONTRAST}:1"))
+    if adapter.format == "mkdocs":
+        own = _read_mapping(Path(root) / "mkdocs.yml", _LenientLoader).get("theme")
+        for key, replaced in (("palette", sets_palette(theme)), ("font", bool(theme.fonts))):
+            if replaced and isinstance(own, dict) and key in own:
+                out.append((f"mkdocs.yml:theme.{key}", "replaced by the project theme"))
+    return out
+
+
+def check_guide(root: Path) -> tuple[Pairs, Pairs]:
+    """Problems and warnings of a guide's project theme; both empty without one."""
+    root = Path(root)
+    data, fmt = _guide(root)
+    if not data:
+        return [], []                       # guidecfg.py reports the missing guide.yaml
+    if not exists(root):
+        return ([("guide.yaml:theme", f"{THEME_FILE} not found")] if data.get("theme") is not None else []), []
+    adapter = guide_adapter(root, fmt)
+    if adapter is None:
+        return [(THEME_FILE, f"not supported by the {fmt} adapter")], []
+    problems = check_files(root / THEME_DIR, THEME_DIR)
+    theme = None
+    if not any(msg == LINKS_MSG for _, msg in problems):    # never read through a link
+        theme, more = _load(root, adapter)
+        problems += more
+    branding = data.get("branding")
+    for key in ("theme", "color"):
+        if isinstance(branding, dict) and branding.get(key) is not None:
+            problems.append((f"guide.yaml:branding.{key}", MIGRATE_MSG))
+    if fmt == "gfm":
+        script = root / HOOK_FILE
+        if not script.is_file() or not HOOK_RE.search(script.read_text(errors="replace")):
+            problems.append((HOOK_FILE, "does not apply the project theme; run /guide:evolve --theme"))
+    if problems or theme is None:
+        return problems, []
+    return glyph_problems(root), _warnings(root, theme, adapter)
+
+
+# --- fonts and glyphs (FR-009, research R8) ------------------------------------------------
+
+WORDMARK_WEIGHT, LOGO_TEXT_WEIGHT = 500, 700            # as in branding.py
+
+
+def logo_font(theme: Theme) -> Font | None:
+    """The font of the Antora logo text: heading, else body."""
+    return theme.fonts.get("heading") or theme.fonts.get("body")
+
+
+def closest_face(font: Font, weight: int) -> Face:
+    """The upright face that covers weight, else the one closest to it (italic faces only
+    when the font has no upright one)."""
+    faces = [f for f in font.files if f.style == "normal"] or font.files
+    return min(faces, key=lambda f: max(f.weight[0] - weight, weight - f.weight[1], 0))
+
+
+def _have_fonttools() -> bool:
+    try:
+        import fontTools.ttLib  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _characters(path: Path) -> set[int] | None:
+    """The code points of a font file; None when fontTools cannot read it."""
+    from fontTools.ttLib import TTFont
+    try:
+        with TTFont(path, lazy=True) as font:
+            return set(font.getBestCmap())
+    except Exception:       # noqa: BLE001 - a broken file fails in many ways
+        return None
+
+
+def glyph_problems(root: Path) -> Pairs:
+    """Theme fonts that cannot be read, and characters of the Antora wordmark or logo_text
+    the theme's logo font has no glyph for. Expects a theme without other problems."""
+    root = Path(root)
+    data, fmt = _guide(root)
+    theme = load(root)
+    if not theme.fonts:
+        return []
+    if not _have_fonttools():
+        return _glyphs_with_uv(root)
+    problems: Pairs = []
+    characters: dict[str, set[int]] = {}
+    for file in sorted({face.file for font in theme.fonts.values() for face in font.files}):
+        found = _characters(root / THEME_DIR / file)
+        if found is None:
+            problems.append((f"{THEME_DIR}/{file}", "not a readable font"))
+        else:
+            characters[file] = found
+    font, branding = logo_font(theme), data.get("branding")
+    if problems or fmt != "antora" or font is None or not isinstance(branding, dict):
+        return problems
+    for key, weight in (("wordmark", WORDMARK_WEIGHT), ("logo_text", LOGO_TEXT_WEIGHT)):
+        if branding.get(key) is None:
+            continue
+        known = characters[closest_face(font, weight).file]
+        for ch in dict.fromkeys(str(branding[key]).strip()):
+            if ord(ch) not in known:
+                problems.append((f"guide.yaml:branding.{key}",
+                                 f'no glyph for "{ch}" (U+{ord(ch):04X}) in {font.family}'))
+    return problems
+
+
+def _glyphs_with_uv(root: Path) -> Pairs:
+    """glyph_problems() in a process that has fontTools: guidecfg.py, check.py, and the
+    MkDocs macros run without it."""
+    cmd = ["uv", "run", "--quiet", str(Path(__file__).resolve()), "glyphs", "--root", str(root)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+    except OSError as err:
+        return [(THEME_FILE, f"cannot check the fonts ({err})")]
+    if proc.returncode not in (0, 1) or (proc.returncode == 1 and not proc.stdout.strip()):
+        return [(THEME_FILE, f"cannot check the fonts ({_got(proc.stderr)})")]
+    return [(loc, msg) for loc, _, msg in (line.partition(": ") for line in proc.stdout.splitlines()) if msg]
+
+
+# --- CLI ------------------------------------------------------------------------------------
+
+
+def _print(problems: Pairs, warnings: Pairs, stream: Any = None) -> None:
+    for loc, msg in problems:
+        print(f"{loc}: {msg}", file=stream)
+    for loc, msg in warnings:
+        print(f"{loc}: warning: {msg}", file=stream)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="The project theme of a guide")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    v = sub.add_parser("validate", help="check theme/ and theme/theme.yaml")
+    g = sub.add_parser("glyphs", help="check the theme's fonts and the logo's characters")
+    for p in (v, g):
+        p.add_argument("--root", type=Path, default=Path("."))
+    args = parser.parse_args(argv)
+    if args.cmd == "glyphs":
+        problems = glyph_problems(args.root)
+        _print(problems, [])
+        return 1 if problems else 0
+    problems, warnings = check_guide(args.root)
+    _print(problems, warnings)
+    if problems:
+        return 1
+    print("theme: OK" if exists(args.root) else "theme: none")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
