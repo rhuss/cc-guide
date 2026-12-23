@@ -54,7 +54,7 @@ New packs and changes to packs arrive as pull requests. One pull request changes
 
    A backend you do not name can still use your pack through the mapping.
 4. Put the fonts into `fonts/`, each with its license file next to it. Only fonts whose license allows redistribution are accepted. A font under the SIL Open Font License with a Reserved Font Name must be renamed when you subset or change it.
-5. Add one preview image per backend, about 640 by 400 pixels, without logos or names you do not own.
+5. Add one preview image per backend, about 640 by 400 pixels and at most 2 MB, without logos or names you do not own. An SVG preview must not refer to other files.
 
 The options of every backend, the format of a project theme, and the rules for its files are described in cc-guide's [themes.md](https://github.com/rhuss/cc-guide/blob/main/guide/docs/themes.md).
 

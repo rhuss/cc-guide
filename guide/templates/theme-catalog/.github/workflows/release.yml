@@ -1,5 +1,5 @@
-# Publish the catalog: on a version tag, check and build every pack, write index.json and one
-# archive per pack, and attach them to the release. cc-guide reads the latest release.
+# Publish the catalog: on a version tag, check and build every pack, write index.json, one
+# archive per pack, and the preview images, and attach them to the release. cc-guide reads the latest release.
 name: release catalog
 
 on:
@@ -73,7 +73,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
 
-      - name: Write the index and the archives
+      - name: Write the index, the archives, and the previews
         working-directory: catalog
         run: uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py index packs --out "$RUNNER_TEMP/catalog"
 

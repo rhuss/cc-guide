@@ -133,7 +133,7 @@ Two packs ship with the plugin and work offline:
 | `base` | the look of the backend itself; it sets nothing, so the guide follows the backend when its look changes |
 | `neutral` | a black header with a red rule, and the Red Hat fonts |
 
-All other packs come from the latest release of the central catalog. When it cannot be reached, create and evolve say so in one line and offer the built-in packs. `CC_GUIDE_THEME_CATALOG` points both commands at another catalog, as an https URL or a directory.
+All other packs come from the latest release of the central catalog. When it cannot be reached, create and evolve say so in one line and offer the built-in packs. The list shows a preview image per pack; when the images do not arrive within 10 seconds, the rest of the packs is listed without one. `CC_GUIDE_THEME_CATALOG` points both commands at another catalog, as an https URL or a directory.
 
 A pack supports a format in one of three ways:
 

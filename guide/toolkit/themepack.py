@@ -63,6 +63,8 @@ DESCRIPTION_MAX = 120
 MAX_BYTES = 20_000_000                          # a pack, packed and unpacked
 CATALOG_ENV = "CC_GUIDE_THEME_CATALOG"
 CATALOG_URL = "https://github.com/rhuss/cc-guide-themes/releases/latest/download"
+PREVIEW_BYTES = 2_000_000                       # one preview image
+PREVIEWS_SECONDS = 10                           # for all previews of a listing together
 OPEN_SECONDS, READ_SECONDS = 4.5, 30            # until a catalog answers (5 s with the start of uv), and in total
 
 
@@ -322,12 +324,29 @@ def check_pack(path: Path, build: bool = False) -> tuple[Pairs, dict[str, str]]:
             if PurePosixPath(rel).parts[0] not in native or len(PurePosixPath(rel).parts) == 1:
                 problems.append((f"variants/{project_theme.printable(rel)}", f"not part of a variant {MANIFEST} declares native"))
         for fmt, backend in pack.manifest.backends.items():
+            image = path / backend.preview
+            if message := _preview_problem(image.read_bytes(), image.suffix.lower()):
+                problems.append((backend.preview, message))
             problems += [p for p in _variant_problems(pack, fmt, backend, states) if p not in problems]
         if build and not problems:
             for fmt, state in states.items():
                 if state in ("native", "mapped") and (message := _build_problem(pack, fmt)):
                     problems.append((f"{MANIFEST}:backends.{fmt}", message))
     return problems, states
+
+
+def _preview_problem(data: bytes, suffix: str) -> str | None:
+    """Why a preview image cannot be shown. The catalog publishes it as a file of its own, so
+    an SVG file may not refer to anything, not even to another file of its pack."""
+    if len(data) > PREVIEW_BYTES:
+        return f"a preview must have at most {PREVIEW_BYTES // 1_000_000} MB"
+    if suffix == ".svg":
+        with tempfile.TemporaryDirectory(prefix="guide-preview-") as tmp:
+            image = Path(tmp) / "preview.svg"
+            image.write_bytes(data)
+            if found := project_theme.svg_problems(image, Path(tmp)):
+                return f"a preview is published on its own: {found[0]}"
+    return None
 
 
 def _build_problem(pack: Pack, fmt: str) -> str | None:
@@ -385,9 +404,13 @@ def _archive(path: Path) -> tuple[bytes, dict[str, str]]:
     return out.getvalue(), sums
 
 
+def _preview_name(manifest: Manifest, backend: str, suffix: str) -> str:
+    return f"{manifest.name}-{manifest.version}-{backend}{suffix}"
+
+
 def build_index(src: Path, out: Path) -> None:
-    """Check every pack directory below src and write the catalog: index.json and one
-    archive per pack. Nothing is written when a pack has a problem."""
+    """Check every pack directory below src and write the catalog: index.json, one archive
+    per pack, and its preview images, so that a listing needs no archive. Nothing is written when a pack has a problem."""
     src, out = Path(src).resolve(), Path(out).resolve()
     folders = sorted(p for p in src.iterdir() if p.is_dir() and not p.name.startswith(".")) if src.is_dir() else []
     problems: list[str] = []
@@ -407,7 +430,14 @@ def build_index(src: Path, out: Path) -> None:
             continue
         name = f"{pack.manifest.name}-{pack.manifest.version}.zip"
         archives[name] = data
-        packs.append({"manifest": pack.raw["manifest"], "intent": pack.raw["intent"], "archive": name, "files": sums})
+        previews = {}
+        for fmt, backend in pack.manifest.backends.items():
+            image = (folder / backend.preview).read_bytes()
+            file = _preview_name(pack.manifest, fmt, PurePosixPath(backend.preview).suffix.lower())
+            archives[file] = image
+            previews[fmt] = {"file": file, "sha256": _sha(image)}
+        packs.append({"manifest": pack.raw["manifest"], "intent": pack.raw["intent"], "archive": name, "files": sums,
+                      "previews": previews})
     if not folders:
         problems.append(f"{src}: no packs")
     if problems:
@@ -446,12 +476,12 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _fetch(url: str) -> bytes:
-    """The body of url. A thread does the work, because neither a name lookup nor a list of
+def _fetch(url: str, limit: int, seconds: float) -> bytes:
+    """The body of url, of at most limit bytes and within seconds. A thread does the work, because neither a name lookup nor a list of
     dead addresses obeys a socket timeout; the caller never waits longer than the limits."""
     result: dict[str, Any] = {}
     opened, done = threading.Event(), threading.Event()
-    deadline = time.monotonic() + READ_SECONDS
+    deadline = time.monotonic() + seconds
 
     def work() -> None:
         try:
@@ -462,10 +492,10 @@ def _fetch(url: str) -> bytes:
                 chunks, size = [], 0
                 while chunk := response.read(65536):
                     size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise CatalogError(f"larger than {MAX_BYTES // 1_000_000} MB")
+                    if size > limit:
+                        raise CatalogError(f"larger than {limit // 1_000_000} MB")
                     if time.monotonic() > deadline:
-                        raise HostError(f"not finished after {READ_SECONDS} s")
+                        raise HostError(f"not finished after {seconds:g} s")
                     chunks.append(chunk)
                 expected = response.headers.get("Content-Length", "")
                 if expected.isdigit() and size < int(expected):     # read() reports no early end
@@ -478,10 +508,10 @@ def _fetch(url: str) -> bytes:
             done.set()
 
     threading.Thread(target=work, daemon=True).start()
-    if not opened.wait(OPEN_SECONDS):
+    if not opened.wait(min(OPEN_SECONDS, seconds)):
         raise HostError(f"no answer within {OPEN_SECONDS} s")
     if not done.wait(max(0.0, deadline - time.monotonic())):
-        raise HostError(f"not finished after {READ_SECONDS} s")
+        raise HostError(f"not finished after {seconds:g} s")
     if (err := result.get("error")) is None:
         return result["data"]
     if isinstance(err, CatalogError):
@@ -497,6 +527,7 @@ class IndexEntry:
     intent: dict
     archive: str
     files: dict[str, str]
+    previews: dict[str, tuple[str, str]] = field(default_factory=dict)      # backend: (file, checksum)
 
 
 class Catalog:
@@ -507,16 +538,18 @@ class Catalog:
         self._entries: dict[str, IndexEntry] | None = None
         self.ignored: list[str] = []            # entries of the index that cannot be used
 
-    def read(self, name: str) -> bytes:
+    def read(self, name: str, limit: int | None = None, seconds: float | None = None) -> bytes:
+        """A file of the catalog, of at most limit bytes (MAX_BYTES) and within seconds."""
+        limit = MAX_BYTES if limit is None else limit
         if project_theme.SCHEME_RE.match(self.location):
             url = f"{self.location.rstrip('/')}/{name}"
             if not _allowed_url(url):
                 raise CatalogError(f"{project_theme._got(self.location)}: only https URLs and directories are supported")
-            return _fetch(url)
+            return _fetch(url, limit, READ_SECONDS if seconds is None else seconds)
         path = Path(self.location).expanduser() / name
         try:
-            if path.stat().st_size > MAX_BYTES:
-                raise CatalogError(f"{path}: larger than {MAX_BYTES // 1_000_000} MB")
+            if path.stat().st_size > limit:
+                raise CatalogError(f"{path}: larger than {limit // 1_000_000} MB")
             return path.read_bytes()
         except OSError as err:
             raise CatalogError(f"{path}: {err.strerror or err}") from err
@@ -585,7 +618,14 @@ def _index_entry(raw: Any) -> tuple[IndexEntry | None, str]:
             isinstance(sha, str) and SHA256_RE.fullmatch(sha) and project_theme.PATH_RE.fullmatch(rel)
             for rel, sha in files.items()):
         return None, f"{manifest.name}: archive or checksums missing"
-    return IndexEntry(manifest, intent, raw["archive"], files), ""
+    # A preview that is not described as `index` writes it is left out: the pack is still usable.
+    previews = {}
+    for fmt, image in (raw["previews"] if isinstance(raw.get("previews"), dict) else {}).items():
+        file, sha = (image.get("file"), image.get("sha256")) if isinstance(image, dict) else (None, None)
+        if (fmt in manifest.backends and isinstance(sha, str) and SHA256_RE.fullmatch(sha)
+                and file in [_preview_name(manifest, fmt, suffix) for suffix in project_theme.IMAGES]):
+            previews[fmt] = (file, sha)
+    return IndexEntry(manifest, intent, raw["archive"], files, previews), ""
 
 
 def _unpack(name: str, data: bytes, sums: dict[str, str]) -> dict[str, bytes]:
@@ -625,6 +665,38 @@ def _unpack(name: str, data: bytes, sums: dict[str, str]) -> dict[str, bytes]:
     return files
 
 
+def _fetch_previews(catalog: Catalog, fmt: str, declared: list[Listed], dest: Path) -> str:
+    """Fetch the preview images of listed packs for a format into dest, never an archive.
+    Returns why some are missing: the first image that failed, or the time limit for all of
+    them. A host that does not answer ends the rest, so it costs one timeout."""
+    deadline, error = time.monotonic() + PREVIEWS_SECONDS, ""
+    stopped = f"stopped after {PREVIEWS_SECONDS} s; the other packs are listed without a preview"
+    for listed in declared:
+        if fmt not in (previews := catalog.entries()[listed.name].previews):
+            continue
+        file, sha = previews[fmt]
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "; ".join(filter(None, (error, stopped)))
+        try:
+            data = catalog.read(file, PREVIEW_BYTES, min(left, READ_SECONDS))
+        except HostError as err:
+            return "; ".join(filter(None, (error, stopped if time.monotonic() >= deadline else str(err))))
+        except CatalogError as err:
+            error = error or str(err)
+            continue
+        suffix = PurePosixPath(file).suffix
+        if _sha(data) != sha:
+            error = error or f"{file} does not match the catalog index"
+        elif message := _preview_problem(data, suffix):     # nobody has checked this pack yet
+            error = error or f"{file}: {message}"
+        else:
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / f"{listed.name}{suffix}").write_bytes(data)
+            listed.preview = str(dest / f"{listed.name}{suffix}")
+    return error
+
+
 # --- listing (FR-023, FR-024) ------------------------------------------------------------------------
 
 
@@ -647,7 +719,7 @@ class Listing:
     declared: list[Listed]          # packs whose manifest names the format
     other: list[Listed]             # packs that can be mapped or drafted for it
     error: str = ""                 # why the catalog could not be read
-    previews_error: str = ""        # why previews are missing: the first download that failed
+    previews_error: str = ""        # why previews are missing: the first failure, or the time limit
     ignored: list[str] = field(default_factory=list)
 
 
@@ -672,8 +744,7 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
                previews: Path | None = None) -> Listing:
     """The packs for a format in the order of FR-023: the built-in ones, the ones that
     declare the format (native, mapped, drafted), the others. A catalog that cannot be read
-    leaves error set. previews is a directory for the preview images of the declared packs;
-    a host that does not answer ends them, so it costs one timeout and not one per pack."""
+    leaves error set. previews is a directory for the preview images of the declared packs."""
     builtin = []
     for name in BUILTIN:
         pack = load_pack(THEMES_DIR / name)
@@ -697,26 +768,10 @@ def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
             listing.other.append(listed)
             continue
         listing.declared.append(listed)
-        if previews is not None:
-            rel = found.manifest.backends[fmt].preview
-            try:
-                image = _unpack(name, catalog.read(found.archive), found.files)[rel]
-            except CatalogError as err:
-                listing.previews_error = listing.previews_error or str(err)
-                if isinstance(err, HostError):
-                    previews = None
-                continue
-            except (PackError, KeyError):
-                continue                        # adoption reports it when the pack is chosen
-            target = Path(previews) / f"{name}{PurePosixPath(rel).suffix}"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(image)
-            if target.suffix.lower() == ".svg" and project_theme.svg_problems(target, target.parent):
-                target.unlink()                 # nobody has checked this pack yet: never show code
-                continue
-            listed.preview = str(target)
     listing.declared.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
     listing.other.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
+    if previews is not None:
+        listing.previews_error = _fetch_previews(catalog, fmt, listing.declared, Path(previews))
     return listing
 
 

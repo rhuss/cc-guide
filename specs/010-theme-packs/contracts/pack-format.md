@@ -51,7 +51,7 @@ fonts: {heading: ..., body: ..., code: ...}   # all three required, shape of the
 Exit 0 and one line per backend (`<backend>: native|mapped|drafted (missing: ...)`), or exit 1 and one `<file>: <message>` line per problem. It fails for:
 
 - a missing or malformed manifest or intent field, or a name that differs from the directory;
-- a missing preview image;
+- a missing preview image, one of more than 2 MB, and an SVG preview that refers to another file (the catalog publishes a preview on its own);
 - everything the theme validation rejects (file types, links, licenses, CSS and SVG references), applied to the whole pack;
 - a file below `variants/` that belongs to no backend declared native;
 - `variant: native` without `variants/<backend>/theme.yaml`, `variant: mapped` with a gap, and `variant: drafted` without a gap;
@@ -62,15 +62,16 @@ It never calls a model. Drafted backends are reported, not built.
 
 ## Catalog
 
-`index.json` and one `<name>-<version>.zip` per pack in one flat directory or release.
+`index.json`, one `<name>-<version>.zip` per pack, and one image `<name>-<version>-<backend>.<ext>` per pack and backend that declares a preview, in one flat directory or release.
 
 ```json
 {"schema": 1, "packs": [{
   "manifest": {"...": "pack.yaml"},
   "intent": {"...": "intent.yaml"},
   "archive": "ember-1.2.0.zip",
-  "files": {"pack.yaml": "<sha256>", "fonts/x.woff2": "<sha256>"}
+  "files": {"pack.yaml": "<sha256>", "fonts/x.woff2": "<sha256>"},
+  "previews": {"antora": {"file": "ember-1.2.0-antora.png", "sha256": "<sha256>"}}
 }]}
 ```
 
-`files` lists every file of the archive; a missing, extra, or different file makes adoption refuse the pack. Adoption does not run the whole pack check: a pack may name backends or contracts the plugin does not have. Archives are written with sorted entries and fixed timestamps, so the same pack gives the same bytes. The names `base` and `neutral` are reserved: `index` refuses them, and a catalog entry with such a name is ignored.
+`previews` names the image files, so that a listing never downloads an archive; the archive holds the images as well. An entry without a usable `previews` value for a format is listed without a preview. `files` lists every file of the archive; a missing, extra, or different file makes adoption refuse the pack. Adoption does not run the whole pack check: a pack may name backends or contracts the plugin does not have. Archives are written with sorted entries and fixed timestamps, so the same pack gives the same bytes. The names `base` and `neutral` are reserved: `index` refuses them, and a catalog entry with such a name is ignored.

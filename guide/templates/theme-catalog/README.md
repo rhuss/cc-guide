@@ -19,7 +19,7 @@ packs/<name>/
 
 ## Releases
 
-cc-guide reads the files of the **latest release**: `index.json`, which holds the manifest, the design intent, and the file checksums of every pack, and one archive per pack. A merged pack becomes visible with the next release. To cut one, push a version tag:
+cc-guide reads the files of the **latest release**: `index.json`, which holds the manifest, the design intent, and the file checksums of every pack, one archive per pack, and the preview images as `<name>-<version>-<backend>.<ext>`. A merged pack becomes visible with the next release. To cut one, push a version tag:
 
 ```bash
 git tag v1.4.0

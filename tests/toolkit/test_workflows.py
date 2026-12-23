@@ -429,7 +429,10 @@ def test_catalog_workflows_run_the_pack_check():
     assert release[True] == {"push": {"tags": ["v*"]}}
     assert release["jobs"]["release"]["needs"] == "check"
     assert release["jobs"]["release"]["permissions"] == {"contents": "write"}
-    assert any("themepack.py index" in s.get("run", "") for s in release["jobs"]["release"]["steps"])
+    runs = [s["run"] for s in release["jobs"]["release"]["steps"] if "run" in s]
+    assert any('themepack.py index packs --out "$RUNNER_TEMP/catalog"' in run for run in runs)
+    # Everything `index` writes is attached: the index, the archives, and the preview images.
+    assert any('gh release create "$TAG" "$RUNNER_TEMP"/catalog/* ' in run for run in runs)
 
 
 def test_catalog_examples_are_valid():

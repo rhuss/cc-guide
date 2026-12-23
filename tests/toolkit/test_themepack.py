@@ -92,15 +92,20 @@ def test_index_is_reproducible(tmp_path):
     for out in ("a", "b"):
         themepack.build_index(PACKS, tmp_path / out)
     files = sorted(p.name for p in (tmp_path / "a").iterdir())
-    assert files == ["antora-only-1.0.0.zip", "both-1.2.0.zip", "index.json", "low-contrast-1.0.0.zip",
-                     "mkdocs-only-1.0.0.zip"]
+    assert files == ["antora-only-1.0.0-antora.png", "antora-only-1.0.0.zip", "both-1.2.0-antora.png",
+                     "both-1.2.0-mkdocs.png", "both-1.2.0.zip", "index.json", "low-contrast-1.0.0-antora.png",
+                     "low-contrast-1.0.0.zip", "mkdocs-only-1.0.0-mkdocs.png", "mkdocs-only-1.0.0.zip"]
     assert all((tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes() for f in files)
     index = json.loads((tmp_path / "a" / "index.json").read_text())
     entry = next(p for p in index["packs"] if p["manifest"]["name"] == "both")
     assert index["schema"] == 1 and entry["archive"] == "both-1.2.0.zip"
     assert entry["intent"] == yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
     assert entry["files"]["fonts/Karla-VF.woff2"] == themepack._sha((PACKS / "both/fonts/Karla-VF.woff2").read_bytes())
-    assert "variants/antora/theme.yaml" in entry["files"]
+    assert "variants/antora/theme.yaml" in entry["files"] and "previews/antora.png" in entry["files"]
+    image = PACKS / "both" / "previews" / "mkdocs.png"
+    assert entry["previews"]["mkdocs"] == {"file": "both-1.2.0-mkdocs.png", "sha256": themepack._sha(image.read_bytes())}
+    assert set(entry["previews"]) == {"antora", "mkdocs"}
+    assert (tmp_path / "a" / "both-1.2.0-mkdocs.png").read_bytes() == image.read_bytes()
 
 
 @pytest.mark.parametrize("name", themepack.BUILTIN)
@@ -402,8 +407,8 @@ def test_previews_stop_when_the_host_stops_answering(catalog, tmp_path, monkeypa
     assert len(asked) == 2
 
 
-def test_a_missing_archive_costs_only_its_preview(catalog, tmp_path):
-    (catalog / "both-1.2.0.zip").unlink()
+def test_a_missing_image_costs_only_its_preview(catalog, tmp_path):
+    (catalog / "both-1.2.0-mkdocs.png").unlink()
 
     def previews(location) -> dict[str, bool]:
         found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(location)),
@@ -422,11 +427,98 @@ def test_an_entry_with_unusable_file_names_is_ignored(catalog):
     assert "both" not in dict(names(found.declared)) and found.ignored == ["both: archive or checksums missing"]
 
 
-def test_a_corrupt_archive_costs_only_its_preview(catalog, tmp_path):
-    corrupt(catalog / "both-1.2.0.zip")
-    found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(catalog)),
+def shown(location, tmp_path, fmt: str = "mkdocs") -> tuple[dict[str, bool], str]:
+    """Which declared packs come with a preview, and previews_error."""
+    found = themepack.list_packs(fmt, themepack.adapter_theme(fmt), themepack.Catalog(str(location)),
                                  tmp_path / "previews")
-    assert {p.name: bool(p.preview) for p in found.declared} == {"both": False, "mkdocs-only": True}
+    assert all(Path(p.preview).is_file() for p in found.declared if p.preview)
+    return {p.name: bool(p.preview) for p in found.declared}, found.previews_error
+
+
+def test_previews_never_need_an_archive(catalog, tmp_path):
+    for path in catalog.glob("*.zip"):
+        path.unlink()
+    asked = []
+
+    def handler(path):
+        asked.append(path.lstrip("/"))
+        return files_in(catalog)(path)
+    with serve(handler) as url:
+        assert shown(url, tmp_path) == ({"both": True, "mkdocs-only": True}, "")
+    # this format only, in the order of the listing
+    assert asked == ["index.json", "mkdocs-only-1.0.0-mkdocs.png", "both-1.2.0-mkdocs.png"]
+
+
+def test_a_changed_image_is_not_shown(catalog, tmp_path):
+    with (catalog / "both-1.2.0-mkdocs.png").open("ab") as image:
+        image.write(b"x")
+    assert shown(catalog, tmp_path) == ({"both": False, "mkdocs-only": True},
+                                        "both-1.2.0-mkdocs.png does not match the catalog index")
+
+
+def test_an_image_has_a_size_limit(catalog, tmp_path, monkeypatch):
+    monkeypatch.setattr(themepack, "PREVIEW_BYTES", 208)            # the image of both has exactly 208 bytes
+    found, error = shown(catalog, tmp_path)
+    assert found == {"both": True, "mkdocs-only": False} and "larger than" in error
+    with serve(files_in(catalog)) as url:
+        assert shown(url, tmp_path)[0] == {"both": True, "mkdocs-only": False}
+
+
+def both_entry(catalog: Path, change) -> None:
+    change_index(catalog, lambda packs: change(next(p for p in packs if p["manifest"]["name"] == "both")))
+
+
+@pytest.mark.parametrize("change", [
+    lambda e: e.pop("previews"), lambda e: e["previews"].pop("mkdocs"), lambda e: e.update(previews=[]),
+    lambda e: e["previews"].update(mkdocs="both-1.2.0-mkdocs.png"),
+    lambda e: e["previews"]["mkdocs"].update(file="../both-1.2.0-mkdocs.png"),
+    lambda e: e["previews"]["mkdocs"].update(file="both-1.2.0-antora.png"),
+    lambda e: e["previews"]["mkdocs"].update(file="both-1.2.0-mkdocs.html"),
+    lambda e: e["previews"]["mkdocs"].update(sha256="x")])
+def test_an_entry_without_a_usable_preview_is_listed_without_one(catalog, tmp_path, change):
+    both_entry(catalog, change)
+    assert shown(catalog, tmp_path) == ({"both": False, "mkdocs-only": True}, "")
+
+
+def test_all_previews_together_have_a_deadline(catalog, tmp_path, monkeypatch):
+    monkeypatch.setattr(themepack, "PREVIEWS_SECONDS", 0.6)
+
+    def slow(path):
+        if path.endswith(".png"):
+            time.sleep(0.45)                                        # each one is within its own limits
+        return files_in(catalog)(path)
+    with serve(slow) as url:
+        start = time.monotonic()
+        found, error = shown(url, tmp_path)
+        assert time.monotonic() - start < 1.5
+    assert found == {"mkdocs-only": True, "both": False}
+    assert error == "stopped after 0.6 s; the other packs are listed without a preview"
+
+
+def test_the_deadline_is_named_next_to_an_earlier_failure(catalog, tmp_path, monkeypatch):
+    monkeypatch.setattr(themepack, "PREVIEWS_SECONDS", 0.3)
+    (catalog / "mkdocs-only-1.0.0-mkdocs.png").write_bytes(b"changed")
+
+    def slow(path):
+        if path.endswith("both-1.2.0-mkdocs.png"):
+            time.sleep(0.6)
+        return files_in(catalog)(path)
+    with serve(slow) as url:
+        found, error = shown(url, tmp_path)
+    assert found == {"mkdocs-only": False, "both": False}
+    assert error == ("mkdocs-only-1.0.0-mkdocs.png does not match the catalog index; "
+                     "stopped after 0.3 s; the other packs are listed without a preview")
+
+
+def test_a_preview_that_is_too_large_or_not_self_contained_fails_the_check(packs, monkeypatch):
+    image = packs / "both" / "previews" / "mkdocs.png"
+    image.write_bytes(b"x" * 2_000_001)
+    assert check(packs / "both") == ["previews/mkdocs.png: a preview must have at most 2 MB"]
+    image.write_bytes(b"x" * 2_000_000)
+    assert check(packs / "both") == []
+    with_svg_preview(packs, '<image href="antora.png"/>')            # a file of the pack, but not of the catalog
+    assert check(packs / "both") == [
+        "previews/mkdocs.svg: a preview is published on its own: reference to antora.png; only files inside theme/ are allowed"]
 
 
 def test_previews_of_declared_packs(catalog, tmp_path):
