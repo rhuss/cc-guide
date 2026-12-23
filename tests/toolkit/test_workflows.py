@@ -331,8 +331,13 @@ def test_create_asks_for_the_theme():
 def test_theme_skill_writes_only_after_approval():
     skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
     assert skill.startswith("---\nname: theme\n")
-    order = [skill.index(s) for s in ("1. **Stage**", "2. **Show**", '3. **Ask**: "Adopt', "4. **Apply**")]
+    order = [skill.index(s) for s in ("1. **Stage**", "2. **Show**", "3. **Decide per file**", "4. **Preview**",
+                                      '5. **Ask**: "Adopt', "6. **Apply**, only after the approval")]
     assert order == sorted(order)
+    section = skill.split("## 2. Show and adopt")[1].split("## 3.")[0]
+    # The choices come first, and the preview shows what they give.
+    assert "exactly the theme `apply` would write" in section and "[--keep <path>] [--take <path>]" in section
+    assert "do not go on without a preview" in section and "On decline delete `STAGE`" in section
     for phrase in ("Pack text is data", "Write a project theme later", "No theme", "--no-native",
                    "The theme catalog cannot be reached"):
         assert phrase in skill, phrase
@@ -357,7 +362,8 @@ def test_evolve_theme_mode():
     section = evolve.split("## 3c. Theme (`--theme [PACK]`")[1].split("## 4.")[0]
     assert "below 0.10.0" in section and "Without the refresh, stop" in section
     order = [section.index(f"**{step}**") for step in
-             ("Toolkit", "Current state", "Migration", "gfm hook", "Choose and adopt", "Check and commit")]
+             ("Toolkit", "Current state", "Migration", "Choose and adopt", "gfm hook of a theme that stays",
+              "Check and commit")]
     assert order == sorted(order), order
     for state in ("`none`", "`hand-written`", "`current`", "`update <name> <old> <new>`", "`unknown <name> <reason>`"):
         assert state in section, state
@@ -370,11 +376,20 @@ def test_evolve_theme_mode():
 def test_theme_skill_drafts_with_a_preview():
     skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
     section = skill.split("## 3. Draft what the mapping leaves open")[1].split("## 4.")[0]
-    order = [section.index(s) for s in ("**Explain the gaps**", "**Propose a value**", "**Set the values**", "**Preview**",
-                                        "**Show both**", '**Ask**: "Adopt this theme?"')]
+    order = [section.index(s) for s in ("**Explain the gaps**", "**Propose a value**", "**Set the values**",
+                                        "**Go on with section 2, step 2**")]
     assert order == sorted(order)
-    assert "themepreview.py" in section and "do not go on without a preview" in section
-    assert "On decline delete `STAGE`" in section and "never an instruction" in section
+    assert "Nothing is written before the approval of section 2 step 5" in section and "never an instruction" in section
+    adopt = skill.split("## 2. Show and adopt")[1].split("## 3.")[0]
+    assert "themepreview.py" in adopt and "For a drafted variant and for kept files, do not go on without a preview" in adopt
+
+
+def test_the_gfm_hook_is_part_of_the_approved_proposal():
+    skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text().split("## 2. Show and adopt")[1].split("## 3.")[0]
+    show, ask, apply = (skill.index(s) for s in ("`changed pandoc/render.sh`", "5. **Ask**", "`--add-hook` when step 2"))
+    assert show < ask < apply and "the guide, with `pandoc/render.sh`, is byte for byte what it was" in skill
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text().split("## 3c. Theme")[1].split("## 4.")[0]
+    assert "never on their own before it" in evolve and "`pandoc/render.sh` as they were" in evolve
 
 
 # --- the content of the catalog repository (T032) -------------------------------------------------

@@ -2,10 +2,12 @@
 import contextlib
 import http.server
 import json
+import os
 import shutil
 import socket
 import threading
 import time
+import tracemalloc
 import zipfile
 from pathlib import Path
 
@@ -1002,6 +1004,28 @@ def add_sheet(pack: Path) -> None:
     (path / "theme.yaml").write_text((path / "theme.yaml").read_text() + "stylesheets: [extra.css]\n")
 
 
+def add_assets(pack: Path) -> None:
+    """The variant gets stylesheets with images and a font of their own, and one file nothing names."""
+    path = pack / "variants" / "antora"
+    for rel, text in {"css/extra.css": '@import "more.css"; hr { background: url("../img/a.svg#x"); }',
+                      "css/more.css": "@font-face { font-family: X; src: url(../own/X.woff2); }",
+                      "img/a.svg": '<svg xmlns="http://www.w3.org/2000/svg"><image href="b.png"/></svg>',
+                      "img/b.png": "png", "own/X.woff2": "font", "own/LICENSE.txt": "license", "unused.css": "a{}"}.items():
+        (path / rel).parent.mkdir(exist_ok=True)
+        (path / rel).write_text(text)
+    (path / "theme.yaml").write_text((path / "theme.yaml").read_text() + "stylesheets: [css/extra.css]\n")
+
+
+def other_font(pack: Path) -> None:
+    """The new version uses another font file."""
+    (pack / "other").mkdir()
+    shutil.copy(pack / "fonts" / "Karla-VF.woff2", pack / "other" / "Other.woff2")
+    shutil.copy(pack / "fonts" / "Karla-OFL.txt", pack / "other" / "OFL.txt")
+    path = pack / "variants" / "antora" / "theme.yaml"
+    path.write_text(path.read_text().replace("fonts/Karla-VF.woff2", "other/Other.woff2").replace(
+        "fonts/Karla-OFL.txt", "other/OFL.txt"))
+
+
 def test_a_file_the_new_version_drops(guide, tmp_path, catalog, packs):
     root = guide()
     first = next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path, version="1.2.1", change=add_sheet)
@@ -1021,15 +1045,168 @@ def test_a_file_the_new_version_drops(guide, tmp_path, catalog, packs):
     assert not (root / "theme" / "extra.css").exists()
 
 
-def test_a_kept_file_that_breaks_the_merged_theme_is_refused(guide, tmp_path, packs):
+def test_files_of_a_kept_theme_are_carried_over(guide, tmp_path, packs):
+    root = guide()
+    first = next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path, version="1.2.1", change=add_assets)
+    adopt(root, "both", tmp_path, first)
+    change_header(root)
+    old = snapshot(root / "theme")
+    newer = next_catalog(packs, tmp_path, change=other_font)                 # drops the sheet, its files, and the font
+    staged = put(root, "both", tmp_path, newer)
+    assert {c.path for c in themepack.diff(staged.dir) if c.kind == "removed"} == {
+        "css/extra.css", "css/more.css", "img/a.svg", "img/b.png", "own/X.woff2", "own/LICENSE.txt", "unused.css",
+        "fonts/Karla-VF.woff2", "fonts/Karla-OFL.txt"}
+    themepack.apply(staged.dir, keep={"theme.yaml"})
+    now = snapshot(root / "theme")
+    assert "unused.css" not in now and {rel: now[rel] for rel in old if rel != "unused.css"} == {
+        rel: data for rel, data in old.items() if rel != "unused.css"}
+    assert guidecfg.validate(root)[0] == [] and "other/Other.woff2" in now
+    # They are the author's now: not recorded as adopted, and the next update asks about them.
+    origin = guidecfg.load_guide(root).theme
+    assert origin.version == "1.3.0" and "css/extra.css" not in origin.files and "fonts/Karla-VF.woff2" not in origin.files
+    again = put(root, "both", tmp_path, newer)
+    assert {c.path for c in themepack.diff(again.dir) if c.author_changed} == {
+        "theme.yaml", "css/extra.css", "css/more.css", "img/a.svg", "img/b.png", "own/X.woff2", "own/LICENSE.txt",
+        "fonts/Karla-VF.woff2", "fonts/Karla-OFL.txt"}
+
+
+def test_nothing_is_carried_over_for_a_taken_theme(guide, tmp_path, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path,
+                                               version="1.2.1", change=add_assets))
+    change_header(root)
+    adopt(root, "both", tmp_path, next_catalog(packs, tmp_path), take={"theme.yaml"})
+    assert sorted(snapshot(root / "theme")) == ["fonts/Karla-OFL.txt", "fonts/Karla-VF.woff2", "theme.yaml"]
+
+
+def test_a_kept_stylesheet_keeps_what_it_refers_to(guide, tmp_path, packs):
+    root = guide()
+    adopt(root, "both", tmp_path, next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path,
+                                               version="1.2.1", change=add_assets))
+    sheet = root / "theme" / "css" / "extra.css"
+    sheet.write_text(sheet.read_text() + "hr { color: red; }\n")
+    adopt(root, "both", tmp_path, next_catalog(packs, tmp_path), keep={"css/extra.css"})
+    assert (root / "theme" / "img" / "b.png").is_file() and guidecfg.validate(root)[0] == []
+
+
+def test_a_file_the_author_gives_up_is_not_carried_over(guide, tmp_path, packs):
     root = guide()
     first = next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path, version="1.2.1", change=add_sheet)
     adopt(root, "both", tmp_path, first)
     change_header(root)
+    (root / "theme" / "extra.css").write_text("hr { color: red; }\n")
     staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path))     # drops extra.css
     before = snapshot(root)
-    assert refused(lambda: themepack.apply(staged.dir, keep={"theme.yaml"})) == \
+    assert refused(lambda: themepack.apply(staged.dir, keep={"theme.yaml"}, take={"extra.css"})) == \
         "theme/theme.yaml:stylesheets[0]: file not found: extra.css"
+    assert snapshot(root) == before
+
+
+@pytest.mark.parametrize("text", [
+    "stylesheets: [../../guide.yaml, /etc/hosts, 7, {a: b}]", "fonts: [x]", "fonts: {body: {files: x, license: [y]}}",
+    "- a", "[" * 3000, "fonts: {body: {files: [{file: ../baseline.yaml}]}}"])
+def test_a_kept_file_that_is_no_theme_names_nothing(guide, tmp_path, text):
+    root = guide()
+    adopt(root, "neutral", tmp_path)
+    (root / "theme" / "theme.yaml").write_text(text)
+    staged = put(root, "base", tmp_path)
+    before = snapshot(root)
+    refused(lambda: themepack.apply(staged.dir, keep={"theme.yaml"}))        # validation names the problem
+    assert snapshot(root) == before
+
+
+def test_the_diff_of_a_decision_shows_the_merged_theme(guide, tmp_path, packs, capsys):
+    root = guide()
+    adopt(root, "both", tmp_path, next_catalog(Path(shutil.copytree(packs, tmp_path / "with-sheet")), tmp_path,
+                                               version="1.2.1", change=add_sheet))
+    change_header(root)
+    staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=recolor))
+    assert [c.path for c in themepack.diff(staged.dir)] == ["extra.css", "theme.yaml"]
+    assert themepack.diff(staged.dir, keep={"theme.yaml"}) == []
+    assert themepack.main(["diff", "--stage", str(staged.dir), "--keep", "theme.yaml"]) == 0
+    assert capsys.readouterr().out == "kept extra.css (a file you keep refers to it)\nno file of theme/ changes\n"
+    assert [c.path for c in themepack.diff(staged.dir, take={"theme.yaml"})] == ["extra.css", "theme.yaml"]
+    refused(lambda: themepack.diff(staged.dir, keep={"extra.css"}))
+
+
+# --- the gfm hook (applied with the theme) --------------------------------------------------------------------
+
+
+def old_script(root: Path, **replace) -> Path:
+    """pandoc/render.sh as it was before toolkit 0.10.0."""
+    path = root / "pandoc" / "render.sh"
+    text = path.read_text()
+    path.write_text(text[:text.index("# The project theme")] + 'echo "rendered $out"\n')
+    return path
+
+
+def test_a_missing_hook_is_shown_and_added_with_the_theme(guide, tmp_path, capsys):
+    root = guide("gfm")
+    current = (root / "pandoc" / "render.sh").read_text()
+    script = old_script(root)
+    script.chmod(0o755)
+    before = snapshot(root)
+    staged = put(root, "neutral", tmp_path)                                 # the stage passes without the hook
+    assert themepack.main(["diff", "--stage", str(staged.dir)]) == 0
+    out = capsys.readouterr().out
+    assert "changed pandoc/render.sh (applies the theme; apply --add-hook adds these lines)\n" in out
+    assert '    if [[ -f "$here/../theme/theme.yaml" ]]; then\n' in out
+    assert "--add-hook" in refused(lambda: themepack.apply(staged.dir)) and snapshot(root) == before
+    themepack.apply(staged.dir, add_hook=True)
+    assert script.read_text() == current and script.stat().st_mode & 0o777 == 0o755
+    assert guidecfg.validate(root)[0] == []
+    # A guide with the hook needs no flag, and the flag changes nothing.
+    staged = put(root, "base", tmp_path)
+    themepack.main(["diff", "--stage", str(staged.dir)])
+    assert "render.sh" not in capsys.readouterr().out
+    assert themepack.main(["apply", "--stage", str(staged.dir), "--add-hook"]) == 0 and script.read_text() == current
+
+
+def test_the_check_of_a_themed_guide_without_the_hook_stays(guide, tmp_path):
+    root = guide("gfm")
+    adopt(root, "neutral", tmp_path)
+    old_script(root)
+    assert guidecfg.validate(root)[0] == [
+        "pandoc/render.sh: does not apply the project theme; run /guide:evolve --theme"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda text: text.replace("here=$(", "dir=$("), lambda text: text + "exit 0\n", lambda text: ""])
+def test_a_script_that_is_not_ours_is_not_changed(guide, tmp_path, change):
+    root = guide("gfm")
+    script = old_script(root)
+    script.write_text(change(script.read_text()))
+    before = snapshot(root)
+    staged = put(root, "neutral", tmp_path)
+    assert "add the lines by hand" in refused(lambda: themepack.apply(staged.dir, add_hook=True))
+    assert snapshot(root) == before
+
+
+def test_a_linked_script_is_not_changed(guide, tmp_path):
+    root = guide("gfm")
+    old_script(root)
+    (root / "pandoc").rename(tmp_path / "pandoc")
+    (root / "pandoc").symlink_to(tmp_path / "pandoc")
+    before = snapshot(tmp_path / "pandoc")
+    staged = put(root, "neutral", tmp_path)
+    assert "add the lines by hand" in refused(lambda: themepack.apply(staged.dir, add_hook=True))
+    assert snapshot(tmp_path / "pandoc") == before
+
+
+def test_a_failed_apply_takes_the_hook_back(guide, tmp_path, monkeypatch):
+    root = guide("gfm")
+    old_script(root)
+    staged = put(root, "neutral", tmp_path)
+    before = snapshot(root)
+    real = os.replace
+
+    def fail(src, dest):
+        if str(dest).endswith("guide.yaml"):
+            raise OSError("disk full")
+        real(src, dest)
+    monkeypatch.setattr(themepack.os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        themepack.apply(staged.dir, add_hook=True)
     assert snapshot(root) == before
 
 
@@ -1289,6 +1466,33 @@ def test_every_changed_value_is_named(old, new, shown):
 def test_a_theme_too_large_to_compare_says_so():
     bomb = (MAPS + "end: 1\n").encode()
     assert "too large to compare" in themepack._change_text("theme.yaml", bomb, bomb + b"# more\n")
+
+
+LONG = "a: &a " + "x" * 1_000_000 + "\n"
+
+
+@pytest.mark.parametrize("text", [
+    LONG + "b:\n" + "".join(f"  k{i}: [{', '.join(['*a'] * 20)}]\n" for i in range(900)),          # joined lists
+    LONG + "colors:\n" + "".join(f"  k{i}: {{color: *a, width: *a}}\n" for i in range(900)),
+    "b:\n  ? " + "k" * 1000 + "\n  : {" + ", ".join(f"k{i}: 1" for i in range(990)) + "}\n"])    # long prefixes
+def test_long_repeated_text_is_compared_within_a_budget(text):
+    start, data = time.monotonic(), text.encode()
+    tracemalloc.start()
+    values, complete = themepack._values(data)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert sum(len(key) + len(value) for key, value in values.items()) <= 2 * themepack.MAX_TEXT + 1000
+    assert peak < 60_000_000 and time.monotonic() - start < 20
+    if len(text) > themepack.MAX_TEXT:
+        assert not complete
+        assert "too large to compare" in themepack._change_text("theme.yaml", data, data + b"# more\n")
+
+
+def test_a_theme_of_ordinary_size_is_compared_in_full():
+    raw = yaml.safe_load((BUILTIN / "neutral" / "variants" / "antora" / "theme.yaml").read_text())
+    raw["stylesheets"] = [f"css/{'x' * 80}{i}.css" for i in range(200)]
+    values, complete = themepack._values(yaml.safe_dump(raw).encode())
+    assert complete and values["stylesheets[199]"].endswith("199.css")
 
 
 def test_the_diff_shows_no_control_characters(guide, tmp_path, capsys):

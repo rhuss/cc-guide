@@ -51,4 +51,4 @@ hand-written ── adopt (after approval, shown as a full replacement) ──> 
 
 After an update, the origin holds the new version and the new variant's checksums, also for files the author kept, so those stay "changed by the author".
 
-A file the new version drops is removed when the author did not change it; otherwise the author decides.
+A file the new version drops is removed when the author did not change it; otherwise the author decides. A dropped file that a kept file still names stays, without a record in the origin, so it is the author's from then on.

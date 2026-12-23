@@ -5,7 +5,7 @@
 # ///
 """Show what a staged theme looks like, before it is written into the guide.
 
-  uv run tools/guide/themepreview.py --root GUIDE --stage DIR --out DIR
+  uv run tools/guide/themepreview.py --root GUIDE --stage DIR --out DIR [--keep PATH]... [--take PATH]...
 
 Builds a temporary copy of the guide with the theme of the stage (themepack.py stage) and
 writes three images into the --out directory: start.png (the start page), content.png (one content page,
@@ -13,6 +13,9 @@ or the sample page tools/guide/theme-sample/<format> when the guide has none), a
 pdf-title.png (the title page of the PDF). The guide itself is only read: the copy is a
 git repository of its own, because Antora reads pages from git, and it is removed at the
 end, also after a failure (specs/010-theme-packs FR-028, research R15).
+
+An update of a pack needs a decision for every theme file the author changed. --keep and
+--take are the ones `themepack.py apply` gets, and the images show the theme it would write.
 
 An embedded guide is copied with the files of its host repository, since its front page and
 images live outside the guide directory. What a guide in the middle of create still lacks
@@ -40,6 +43,7 @@ sys.dont_write_bytecode = True      # not even a __pycache__ in the guide's tool
 
 import guidecfg  # noqa: E402
 import theme as project_theme  # noqa: E402
+import themepack  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SAMPLES = {"antora": "theme-sample.adoc", "mkdocs": "theme-sample.md", "gfm": "theme-sample.md"}
@@ -168,16 +172,34 @@ def _placeholders(guide: Path, top: Path | None = None) -> None:
         _write(top or guide, front, f"# {guidecfg.load_guide(guide).title}\n\nThe front page of the guide goes here.\n")
 
 
-def place_theme(guide: Path, stage: Path) -> None:
-    """Put the staged theme into the copy. The settings a migration removes must go here too,
-    because a theme together with branding.theme or branding.color fails validation."""
+def _decided_files(root: Path, stage: Path, keep: set[str], take: set[str]) -> dict[str, bytes] | None:
+    """The theme files `apply` would write with these decisions; None for a bare theme
+    directory without a stage.json."""
+    if not (stage / themepack.STAGE_FILE).is_file():
+        return None
+    try:
+        merged = themepack.merge(stage, keep, take)
+    except themepack.PackError as err:
+        raise PreviewError(str(err)) from err
+    if merged.stage.root != root:
+        raise PreviewError(f"{stage} was staged for {merged.stage.root}")
+    return merged.files
+
+
+def place_theme(guide: Path, stage: Path, files: dict[str, bytes] | None = None) -> None:
+    """Put the staged theme (or files, the merged one) into the copy. The settings a migration
+    removes must go here too, because a theme together with branding.theme or branding.color
+    fails validation."""
     staged = Path(stage) / project_theme.THEME_DIR
     if not (staged / "theme.yaml").is_file():
         raise PreviewError(f"{staged / 'theme.yaml'} not found; stage a pack first")
     if (guide / project_theme.THEME_DIR).is_symlink():
         (guide / project_theme.THEME_DIR).unlink()
     shutil.rmtree(guide / project_theme.THEME_DIR, ignore_errors=True)
-    shutil.copytree(staged, guide / project_theme.THEME_DIR)
+    if files is None:
+        shutil.copytree(staged, guide / project_theme.THEME_DIR)
+    else:
+        themepack._write_files(files, guide / project_theme.THEME_DIR)
     path = guide / "guide.yaml"
     data = yaml.safe_load(path.read_text()) or {}
     data.pop("theme", None)
@@ -297,16 +319,19 @@ def _git(top: Path, *args: str) -> None:
         raise PreviewError(f"git {args[0]} in the temporary copy failed:\n{_tail(proc.stderr)}")
 
 
-def preview(root: Path, stage: Path, out: Path, run: Runner = _run) -> list[Path]:
-    """Write start.png, content.png, and pdf-title.png into out. Raises PreviewError."""
+def preview(root: Path, stage: Path, out: Path, run: Runner = _run, keep: set[str] = frozenset(),
+            take: set[str] = frozenset()) -> list[Path]:
+    """Write start.png, content.png, and pdf-title.png into out. keep and take are the
+    author's decisions about changed files, as for themepack.apply. Raises PreviewError."""
     root, stage, out = Path(root).resolve(), Path(stage).resolve(), Path(out).resolve()
     if out == root or root in out.parents:
         raise PreviewError(f"{out}: the images must go outside the guide project")
+    files = _decided_files(root, stage, keep, take)
     images = [out / name for name in ("start.png", "content.png", "pdf-title.png")]
     with _without_git_variables(), tempfile.TemporaryDirectory(prefix="guide-preview-") as tmp:
         top, guide = copy_guide(root, Path(tmp).resolve())
         _git(top, "init", "--quiet", "-b", "main")      # an embedded guide must be in a repository
-        place_theme(guide, stage)
+        place_theme(guide, stage, files)
         _placeholders(guide, top)
         adapter = guidecfg.load_adapter(guide)
         page = content_page(guide, adapter) or add_sample(guide, adapter)
@@ -341,10 +366,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path("."))
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--keep", action="append", default=[], metavar="PATH", help="a changed theme file that stays")
+    parser.add_argument("--take", action="append", default=[], metavar="PATH", help="a changed theme file the pack replaces")
     args = parser.parse_args(argv)
     project_theme.exit_on_signals()     # so that the copy goes, too
     try:
-        for image in preview(args.root, args.stage, args.out):
+        for image in preview(args.root, args.stage, args.out, keep=set(args.keep), take=set(args.take)):
             print(image)
     except (PreviewError, guidecfg.ConfigError) as err:
         print(f"theme preview: {err}", file=sys.stderr)

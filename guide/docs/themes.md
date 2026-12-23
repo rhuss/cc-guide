@@ -79,7 +79,7 @@ alternate: {page_background: "#171c2b", text: "#e3e6ee"}
 
 `theme.palette` in `mkdocs.yml` is replaced by a theme with colors, and `theme.font` by a theme with fonts. Validation says so in a warning. No other change to `mkdocs.yml` is needed.
 
-**gfm.** The theme shapes the pages that `make site` renders with pandoc, the tarballs made from them, and the PDF. **GitHub's own rendering of the pages cannot be themed.** Readers who open the guide on github.com see GitHub's colors and fonts. The theme is applied by a call in `pandoc/render.sh`. Guides created before toolkit 0.10.0 lack that call; validation names the problem, and `/guide:evolve --theme` adds it after you approve.
+**gfm.** The theme shapes the pages that `make site` renders with pandoc, the tarballs made from them, and the PDF. **GitHub's own rendering of the pages cannot be themed.** Readers who open the guide on github.com see GitHub's colors and fonts. The theme is applied by a call in `pandoc/render.sh`. Guides created before toolkit 0.10.0 lack that call; validation names the problem, and `/guide:evolve --theme` shows the lines together with the pack and adds them when you approve it.
 
 ## Fonts and licenses
 
@@ -103,6 +103,8 @@ The `pdf` block is the same for every format.
 | `heading_font`, `body_font`, `code_font` | a role from `fonts`: `heading`, `body`, or `code` | today's PDF font |
 
 The band shows the guide's logo when it has one. Otherwise it shows the guide title, which is the case for every MkDocs and gfm guide. The colors under `colors` do not reach the PDF, which stays dark text on white.
+
+**Known limit**: in a printed heading, a link or another inline element, such as emphasized words, is set in the body font and not in the heading font, and a link has the color `accent`. The `neutral` look has always printed them this way.
 
 ## What a theme may contain
 
@@ -168,7 +170,7 @@ For a drafted pack, the running Claude Code session proposes a value for each op
 
 `/guide:evolve --theme` switches to another pack. It also offers an update when the adopted pack has a newer version; a regular `/guide:evolve` mentions that in one line.
 
-An update works file by file. A file you did not touch takes the new version, or goes when the new version drops it. For a file you changed, you see both versions and keep yours or take the pack's. A kept file stays marked as yours, so the next update asks again.
+An update works file by file. A file you did not touch takes the new version, or goes when the new version drops it. For a file you changed, you see both versions and keep yours or take the pack's. A kept file stays marked as yours, so the next update asks again. When you keep your `theme.yaml`, the fonts, licenses, and stylesheets it names stay as well, also when the new version no longer has them; they count as yours from then on. After your choices you see a preview of the result, and nothing is written before you approve it.
 
 The same steps are available as commands. Run them from a checkout of the plugin:
 
@@ -176,7 +178,7 @@ The same steps are available as commands. Run them from a checkout of the plugin
 uv run guide/toolkit/themepack.py list --format mkdocs
 uv run guide/toolkit/themepack.py stage --root <guide> --pack neutral --out /tmp/stage
 uv run guide/toolkit/themepack.py diff --stage /tmp/stage
-uv run guide/toolkit/themepack.py apply --stage /tmp/stage        # --keep PATH, --take PATH
+uv run guide/toolkit/themepack.py apply --stage /tmp/stage        # --keep PATH, --take PATH, --add-hook
 uv run guide/toolkit/themepack.py status --root <guide>
 ```
 

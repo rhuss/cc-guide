@@ -34,8 +34,9 @@ def band_text(path: str, color: str) -> str:
     """The most frequent color inside the band of the first page, after the band's own."""
     image = pdfium.PdfDocument(path)[0].render(scale=SCALE).to_pil().convert("RGB")
     want = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-    mask = Image.new("L", image.size)
-    mask.putdata([255 * (pixel == want) for pixel in image.getdata()])
+    distance = ImageChops.difference(image, Image.new("RGB", image.size, want))
+    red, green, blue = distance.split()
+    mask = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 * (value == 0))
     if not (box := mask.getbbox()):
         return "no band"
     counts = image.crop(box).getcolors(maxcolors=image.width * image.height)

@@ -437,7 +437,8 @@ function readableOn(background) {
 
 // Print CSS for a project theme, with the rules of neutralCss for the fonts. stock holds the
 // computed heading and code fonts from before: a theme that sets only the body font leaves
-// them as they are, although `body *` reaches every element.
+// them as they are, although `body *` reaches every element. Links and spans inside a heading
+// get the body font, as with neutralCss (a known limit, docs/themes.md).
 function themeCss(theme, stock) {
   const css = themeFaces(theme).map((f) => `@font-face { font-family: "${f.family}"; `
     + `src: url("${pathToFileURL(f.file).href}") format("${FONT_FORMATS[extname(f.file).toLowerCase()]}"); `

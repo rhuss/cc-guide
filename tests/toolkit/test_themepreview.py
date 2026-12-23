@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 import guidecfg
+import themepack
 import themepreview
 from conftest import FRONT_PAGE, commit_all, make_embedded_guide
 
@@ -164,6 +165,61 @@ def test_a_gfm_guide_without_the_hook_is_previewed_with_it(tmp_path, stage):
     themepreview.preview(root, stage("gfm"), tmp_path / "out", run=build)
     assert build.files["guide/pandoc/render.sh"].endswith('theme.py apply-gfm "$out"\necho "rendered $out"\n')
     assert snapshot(root) == before
+
+
+# --- a stage with decisions of the author ---------------------------------------------------------
+
+
+@pytest.fixture
+def updated(tmp_path):
+    """A guide with the neutral pack, an edited theme.yaml, and a stage that drops its fonts."""
+    root = new_guide(tmp_path, "mkdocs")
+    themepack.apply(themepack.stage(root, "neutral", tmp_path / "s").dir)
+    path = root / "theme" / "theme.yaml"
+    path.write_text(path.read_text().replace("#0066cc", "#0a7d5c"))
+    return root, themepack.stage(root, "base", tmp_path / "s").dir
+
+
+def previewed(root: Path, stage: Path, tmp_path: Path, **decisions) -> dict[str, str]:
+    build = Build()
+    themepreview.preview(root, stage, tmp_path / "out", run=build, **decisions)
+    return {name.removeprefix("guide/theme/"): text for name, text in build.files.items() if name.startswith("guide/theme/")}
+
+
+def test_the_preview_shows_what_apply_writes(updated, tmp_path):
+    root, stage = updated
+    before = snapshot(root)
+    kept = previewed(root, stage, tmp_path, keep={"theme.yaml"})
+    assert "#0a7d5c" in kept["theme.yaml"] and "fonts/RedHatText-VF.woff2" in kept and snapshot(root) == before
+    themepack.apply(stage, keep={"theme.yaml"})
+    assert sorted(kept) == sorted(snapshot(root / "theme")) and kept["theme.yaml"] == (root / "theme/theme.yaml").read_text()
+
+
+def test_the_preview_of_a_taken_file(updated, tmp_path):
+    root, stage = updated
+    assert list(previewed(root, stage, tmp_path, take={"theme.yaml"})) == ["theme.yaml"]
+
+
+def test_the_preview_asks_for_the_decisions_first(updated, tmp_path):
+    root, stage = updated
+    with pytest.raises(themepreview.PreviewError, match="theme.yaml: changed since it was adopted; choose --keep"):
+        themepreview.preview(root, stage, tmp_path / "out", run=Build())
+
+
+def test_the_preview_refuses_the_stage_of_another_guide(updated, tmp_path):
+    _, stage = updated
+    other = new_guide(tmp_path / "other", "mkdocs")
+    with pytest.raises(themepreview.PreviewError, match="was staged for"):
+        themepreview.preview(other, stage, tmp_path / "out", run=Build(), take={"theme.yaml"})
+
+
+def test_the_decisions_on_the_command_line(updated, tmp_path, monkeypatch):
+    root, stage = updated
+    seen = {}
+    monkeypatch.setattr(themepreview, "preview", lambda *args, **kw: seen.update(kw) or [])
+    assert themepreview.main(["--root", str(root), "--stage", str(stage), "--out", str(tmp_path / "o"),
+                              "--keep", "theme.yaml", "--take", "a.css", "--take", "b.css"]) == 0
+    assert seen == {"keep": {"theme.yaml"}, "take": {"a.css", "b.css"}}
 
 
 # --- embedded guides ---------------------------------------------------------------------------

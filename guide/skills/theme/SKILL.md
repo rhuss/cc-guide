@@ -64,17 +64,23 @@ AskUserQuestion takes four options per question. With more packs, show the whole
    uv run "$PLUGIN/toolkit/themepack.py" diff --stage "$STAGE/theme-<name>"
    ```
 
-   Give the author the changed values of `theme.yaml` as a table and the list of added, changed, and removed files. When the guide has a hand-written theme, say that adopting the pack replaces it as a whole.
-3. **Ask**: "Adopt <title> <version>?" Decline: delete `STAGE` and stop.
-4. **Apply**:
+   Give the author the changed values of `theme.yaml` as a table and the list of added, changed, and removed files. When the guide has a hand-written theme, say that adopting the pack replaces it as a whole. When the output ends with `changed pandoc/render.sh`, the guide is a gfm guide from before toolkit 0.10.0, and its script does not apply a theme yet: show these lines as part of the same proposal. They do nothing in a guide without a theme.
+3. **Decide per file**: only for files marked `(you changed it since it was adopted)`. For each one, show both versions (the changed values, or the text difference) and ask: keep your file, or take the pack's? From here on, pass every answer as `--keep <path>` or `--take <path>` to `diff`, `themepreview.py`, and `apply`; without them, they name the open files and stop. Run `diff` again with the answers and show what is left to change. A kept file keeps what it names: fonts, licenses, and stylesheets of a kept `theme.yaml` stay also when the new version drops them (`kept <path>` in the output). A kept file stays marked as changed, so the next update asks again.
+4. **Preview** the guide with exactly the theme `apply` would write. The images go outside the guide, and the guide is only read:
 
    ```bash
-   uv run "$PLUGIN/toolkit/themepack.py" apply --stage "$STAGE/theme-<name>"
+   uv run "$GUIDE/tools/guide/themepreview.py" --root "$GUIDE" --stage "$STAGE/theme-<name>" --out "$STAGE/preview" [--keep <path>] [--take <path>]
    ```
 
-   Every file marked `(you changed it since it was adopted)` needs the author's choice first. For each one, show both versions (the changed values, or the text difference) and ask: keep your file, or take the pack's? Pass the answers as `--keep <path>` and `--take <path>`; without them `apply` names the open files and writes nothing. A kept file stays marked as changed, so the next update asks again. When a kept `theme.yaml` names a file the new version no longer has, `apply` refuses with the validation lines: ask again for that file.
+   It builds a temporary copy with the guide's backend and writes `start.png`, `content.png` (a content page, or a sample page when the guide has none), and `pdf-title.png`. Look at the images yourself first, and name what is plainly wrong, such as unreadable links. Open them for the author, or give their paths when the harness cannot show images. When the preview fails, show its message. For a drafted variant and for kept files, do not go on without a preview; otherwise the author decides whether to go on.
+5. **Ask**: "Adopt <title> <version>?", with what the approval covers: the files of `theme/`, the `theme` block, and the lines for `pandoc/render.sh` when step 2 showed them. For a drafted variant also offer to change a value (section 3), and to change an answer of step 3; after either, go through steps 2 to 4 again. On decline delete `STAGE` and stop: the guide, with `pandoc/render.sh`, is byte for byte what it was.
+6. **Apply**, only after the approval, with the answers of step 3, and with `--add-hook` when step 2 showed lines for `pandoc/render.sh`:
 
-   `apply` writes `theme/` and the `theme` block of `guide.yaml` (pack, version, variant, checksums) together, or nothing. Then run `uv run tools/guide/theme.py validate` in `GUIDE` (the other configuration files may not exist yet in create) and delete `STAGE`.
+   ```bash
+   uv run "$PLUGIN/toolkit/themepack.py" apply --stage "$STAGE/theme-<name>" [--keep <path>] [--take <path>] [--add-hook]
+   ```
+
+   `apply` checks the merged theme and writes `theme/`, the `theme` block of `guide.yaml` (pack, version, variant, checksums), and the added lines together, or nothing. When it says that `pandoc/render.sh` is not the script of the scaffold, the author changed it: show the lines, agree where they go, add them, and run `apply` again without `--add-hook`; when `apply` then fails, take them out again. Then run `uv run tools/guide/theme.py validate` in `GUIDE` (the other configuration files may not exist yet in create) and delete `STAGE`.
 
 ## 3. Draft what the mapping leaves open
 
@@ -89,15 +95,7 @@ Only for a stage with `gap` lines. The mapping of the pack's design intent could
    ```
 
    It refuses options that are no gaps and values that are no `#rrggbb` color, and prints a `warning: contrast` line when a value is still hard to read: choose another one. An option the author wants to leave open keeps the color of the backend.
-4. **Preview** the guide with the staged theme. The images go outside the guide, and the guide is only read:
-
-   ```bash
-   uv run "$GUIDE/tools/guide/themepreview.py" --root "$GUIDE" --stage "$STAGE/theme-<name>" --out "$STAGE/preview"
-   ```
-
-   It builds a temporary copy with the guide's backend and writes `start.png`, `content.png` (a content page, or a sample page when the guide has none), and `pdf-title.png`. When it fails, show its message; do not go on without a preview.
-5. **Show both**: the proposed theme (section 2 step 2, `diff`; for an update of a drafted pack it lists the current value next to the new draft) and the three images. Look at the images yourself first and fix what is plainly wrong, such as unreadable links. Open them for the author, or give their paths when the harness cannot show images.
-6. **Ask**: "Adopt this theme?" with the options to adopt it, to change a value (back to step 3; `fill` may set the same option again, then preview again), or to decline. Only on "adopt" go to section 2 step 4 (Apply). On decline delete `STAGE`: the guide is byte for byte what it was.
+4. **Go on with section 2, step 2**: show the proposed theme (for an update of a drafted pack, `diff` lists the current value next to the new draft), decide per file, preview, and ask. The author may ask for another value at any time: `fill` sets the same option again, and the preview is made again. Nothing is written before the approval of section 2 step 5.
 
 ## 4. Migrate `branding.theme` and `branding.color`
 
@@ -107,4 +105,4 @@ For an Antora guide whose `guide.yaml` still has one of the two settings (evolve
 uv run "$PLUGIN/toolkit/themepack.py" migrate --root "$GUIDE" --out "$STAGE/migrate"
 ```
 
-It stages the built-in pack with the same look (`neutral` for `theme: neutral`, else `base`) plus the color as accent, and removes the two settings from the `branding` block; every other line and comment of `guide.yaml` stays. A guide that already has a project theme keeps it, and only the two settings go. Show the output and the `diff`, say that the pages keep their look, ask, and `apply` as in section 2. The accent counts as the author's change, so a later update of the pack asks before it replaces it.
+It stages the built-in pack with the same look (`neutral` for `theme: neutral`, else `base`) plus the color as accent, and removes the two settings from the `branding` block; every other line and comment of `guide.yaml` stays. A guide that already has a project theme keeps it, and only the two settings go. Show the output and go through section 2 from step 2 on; say that the pages keep their look. The accent counts as the author's change, so a later update of the pack asks before it replaces it.

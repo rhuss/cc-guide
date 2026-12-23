@@ -896,16 +896,17 @@ def _open_stage(root: Path, out: Path) -> tuple[Path, Path]:
     return root, out
 
 
-def _merged_problems(root: Path, files: dict[str, bytes], guide_text: str) -> Pairs:
-    """The problems the guide's validation would report for these theme files. The missing
-    gfm hook is left out: evolve adds it in a step of its own."""
+def _merged_problems(root: Path, files: dict[str, bytes], guide_text: str, script: str | None = None) -> Pairs:
+    """The problems the guide's validation would report for these theme files. script is the
+    text of pandoc/render.sh; without it, a missing gfm hook is left out, because apply adds
+    the hook together with the theme and then checks it."""
     with tempfile.TemporaryDirectory(prefix="guide-theme-") as tmp:
         copy = Path(tmp)
         (copy / "guide.yaml").write_bytes(guide_text.encode("utf-8"))
         (copy / "tools" / "guide").mkdir(parents=True)
         shutil.copyfile(Path(root) / "tools" / "guide" / "adapter.yaml", copy / "tools" / "guide" / "adapter.yaml")
         (copy / project_theme.HOOK_FILE).parent.mkdir()
-        (copy / project_theme.HOOK_FILE).write_text("theme.py apply-gfm\n")
+        (copy / project_theme.HOOK_FILE).write_text("theme.py apply-gfm\n" if script is None else script)
         _write_files(files, copy / project_theme.THEME_DIR)
         return project_theme.check_guide(copy)[0]
 
@@ -983,29 +984,35 @@ def _author_changed(rel: str, current: dict[str, bytes], origin: dict | None) ->
 
 
 MAX_SHOWN, MAX_DEPTH = 1000, 8          # settings of a theme.yaml that are compared one by one
+MAX_TEXT = 200_000                      # characters of their names and values together
 
 
 def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
     """The settings of a theme.yaml as key path to value, for a readable comparison, and
     whether that is all of them. The guide's current file may be anything: aliases in it can
-    stand for more than fits into memory, or for themselves."""
+    stand for more than fits into memory, for a long text many times, or for themselves."""
     try:
         parsed = project_theme.load_yaml(data.decode("utf-8")) if data else {}
     except (ValueError, yaml.YAMLError):
         return {}, False
     out: dict[str, str] = {}
-    left, complete = MAX_SHOWN, True
+    left, budget, complete = MAX_SHOWN, MAX_TEXT, True
 
     def scalar(value: Any) -> bool:
         return not isinstance(value, (dict, list, tuple, set))
 
     def text(value: Any) -> str:
-        nonlocal complete
+        nonlocal budget, complete
         try:
-            return str(value)
+            shown = str(value)
         except ValueError:                      # an integer of thousands of digits
             complete = False
             return "a number"
+        if len(shown) > budget:                 # aliases repeat it at no cost for the file
+            complete = False
+            shown = shown[:max(budget, 0)]
+        budget -= len(shown)
+        return shown
 
     def face(value: Any) -> bool:
         """True for an entry of a font's `files` in the usual form."""
@@ -1014,9 +1021,10 @@ def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
             and scalar(value.get("file")) and scalar(value.get("style"))
 
     def walk(value: Any, key: str, depth: int) -> None:
-        nonlocal left, complete
+        nonlocal left, budget, complete
         left -= 1
-        if left < 0 or depth > MAX_DEPTH:
+        budget -= len(key)
+        if left < 0 or budget < 0 or depth > MAX_DEPTH:
             complete = False
         elif scalar(value):
             out[key] = text(value)
@@ -1025,7 +1033,7 @@ def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
         elif isinstance(value, dict):
             for name, item in value.items():
                 walk(item, f"{key}.{text(name)}" if key else text(name), depth + 1)
-                if left < 0:
+                if left < 0 or budget < 0:
                     break
         elif len(value) <= 20 and all(map(scalar, value)):
             out[key] = f"[{', '.join(map(text, value))}]"
@@ -1034,7 +1042,7 @@ def _values(data: bytes | None) -> tuple[dict[str, str], bool]:
         else:
             for i, item in enumerate(value):
                 walk(item, f"{key}[{i}]", depth + 1)
-                if left < 0:
+                if left < 0 or budget < 0:
                     break
     walk(parsed, "", 0)
     return out, complete
@@ -1059,8 +1067,9 @@ def _change_text(rel: str, old: bytes | None, new: bytes | None) -> str:
     return "\n".join(difflib.unified_diff(*text, f"current {rel}", f"proposed {rel}", lineterm="", n=2))
 
 
-def _staged_changes(staged: Stage) -> list[Change]:
-    current, proposed = _theme_files(staged.root / "theme"), _theme_files(staged.theme_dir)
+def _staged_changes(staged: Stage, merged: dict[str, bytes] | None = None) -> list[Change]:
+    current = _theme_files(staged.root / "theme")
+    proposed = _theme_files(staged.theme_dir) if merged is None else merged
     origin = _origin(staged.root)
     out = []
     for rel in sorted({*current, *proposed}):
@@ -1072,9 +1081,45 @@ def _staged_changes(staged: Stage) -> list[Change]:
     return out
 
 
-def diff(stage_dir: Path) -> list[Change]:
-    """What applying the stage would change in the guide's theme/, file by file."""
-    return _staged_changes(load_stage(stage_dir))
+def diff(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozenset()) -> list[Change]:
+    """What applying the stage would change in the guide's theme/, file by file: before the
+    author's decisions, or with them, as apply takes them."""
+    if not (keep or take):
+        return _staged_changes(load_stage(stage_dir))
+    merged = merge(stage_dir, keep, take)
+    return _staged_changes(merged.stage, merged.files)
+
+
+# --- the hook of a gfm guide (contracts/theme-file.md) -----------------------------------------------------
+
+
+def _script(root: Path) -> str:
+    path = Path(root) / project_theme.HOOK_FILE
+    return path.read_bytes().decode("utf-8", "surrogateescape") if path.is_file() else ""
+
+
+def hook_lines(root: Path) -> str:
+    """The lines a gfm guide's pandoc/render.sh lacks to apply a theme ("" when it has them,
+    and for the other formats). They come from the scaffold of a new guide."""
+    if _guide_adapter(root).format != "gfm" or project_theme.HOOK_RE.search(_script(root)):
+        return ""
+    text = (ADAPTERS_DIR / "gfm" / "scaffold" / project_theme.HOOK_FILE).read_text(encoding="utf-8")
+    return text[text.index("# The project theme"):text.rindex("echo ")]
+
+
+def _with_hook(root: Path) -> str:
+    """pandoc/render.sh with the hook before its last line. Only the script of the scaffold is
+    changed: the lines use its variables, and the last line must be its closing message."""
+    text, lines = _script(root), hook_lines(root)
+    if not lines:
+        return text
+    body, last = re.fullmatch(r"(.*?)([^\n]*\n?)", text.rstrip("\n") + "\n" if text else "", re.S).groups()
+    path = Path(root).resolve() / project_theme.HOOK_FILE
+    if path.resolve() != path or not last.startswith("echo ") \
+            or not all(re.search(rf"^{name}=", text, re.M) for name in ("here", "out")):
+        raise PackError(f"{project_theme.HOOK_FILE}: not the script of the scaffold; add the lines by hand, where the "
+                        f"pages are rendered:\n{lines}")
+    return body + lines + last
 
 
 # --- applying it (FR-025, FR-030) ------------------------------------------------------------------------
@@ -1129,13 +1174,22 @@ def _edit_guide(staged: Stage) -> str:
     return result
 
 
-def apply(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozenset()) -> None:
-    """Write a staged theme into the guide: theme/ and the `theme` block of guide.yaml.
+@dataclass
+class Merged:
+    """The theme an approved stage gives the guide."""
+    stage: Stage
+    files: dict[str, bytes]
+    carried: list[str]              # files the new version drops and a kept file still needs
+
+
+def merge(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozenset()) -> Merged:
+    """The staged theme with the author's decisions; writes nothing. apply, diff, and the
+    preview all show or write this.
 
     A file the author changed since the last adoption needs a decision: keep leaves it, take
-    replaces it with the pack's. Raises PackError, and changes nothing, when a decision is
-    missing, when the guide changed since the stage was made, or when the merged theme does
-    not pass validation.
+    replaces it with the pack's. What a kept file names (the fonts, licenses, and stylesheets
+    of theme.yaml, and what those refer to) stays as well when the new version drops it.
+    Raises PackError when a decision is missing, or when the guide or the stage changed.
     """
     staged = load_stage(stage_dir)
     root, keep, take = staged.root, set(keep), set(take)
@@ -1156,24 +1210,65 @@ def apply(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozen
         merged.pop(rel, None)
         if rel in current:
             merged[rel] = current[rel]
-    text = _edit_guide(staged)
-    if problems := _merged_problems(root, merged, text):
+    carried: list[str] = []
+    todo = [rel for rel in keep if rel in current]
+    while todo:
+        needed = project_theme.named_files(rel := todo.pop(), current[rel])
+        if PurePosixPath(rel).suffix.lower() in project_theme.FONT_FORMATS:
+            needed = _licenses_next_to(rel, merged) or _licenses_next_to(rel, current)
+        for name in sorted(needed):
+            if name in current and name not in merged and name not in take:
+                merged[name] = current[name]
+                carried.append(name)
+                todo.append(name)
+    return Merged(staged, merged, sorted(carried))
+
+
+def _licenses_next_to(rel: str, files: dict[str, bytes]) -> set[str]:
+    """A stylesheet can use a font theme.yaml does not list; its license has to stay with it."""
+    folder = PurePosixPath(rel).parent
+    return {name for name in files if PurePosixPath(name).parent == folder
+            and PurePosixPath(name).suffix.lower() in project_theme.LICENSES}
+
+
+def apply(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozenset(), add_hook: bool = False) -> None:
+    """Write a staged theme with the author's decisions (merge) into the guide: theme/, the
+    `theme` block of guide.yaml, and with add_hook the lines a gfm guide from before toolkit
+    0.10.0 lacks in pandoc/render.sh. Raises PackError, and changes nothing, when the result
+    does not pass the guide's validation, which includes that hook.
+    """
+    merged = merge(stage_dir, keep, take)
+    root = merged.stage.root
+    old_script = _script(root)
+    script = _with_hook(root) if add_hook else old_script
+    if hook_lines(root) and not add_hook:
+        raise PackError(f"{project_theme.HOOK_FILE}: does not apply the project theme; `diff` shows the missing lines, and "
+                        "--add-hook adds them")
+    text = _edit_guide(merged.stage)
+    if problems := _merged_problems(root, merged.files, text, script):
         raise PackError(_lines(problems))
-    _replace(root, merged, text)
+    _replace(root, merged.files, text, script if script != old_script else None)
 
 
-def _replace(root: Path, files: dict[str, bytes], guide_text: str) -> None:
-    """Swap theme/ and guide.yaml. Everything is written next to its place first and renamed
-    then; a failure puts the old theme back."""
+def _replace(root: Path, files: dict[str, bytes], guide_text: str, script_text: str | None = None) -> None:
+    """Swap theme/, guide.yaml, and, when given, pandoc/render.sh. Everything is written next
+    to its place first and renamed then; a failure puts the old files back."""
     target, guide = root / project_theme.THEME_DIR, root / "guide.yaml"
     fresh, old = root / f".theme.new-{os.getpid()}", root / f".theme.old-{os.getpid()}"
     guide_tmp = root / f".guide.yaml.new-{os.getpid()}"
+    script = root / project_theme.HOOK_FILE
+    script_tmp, old_script = (script.with_name(f".render.sh.{name}-{os.getpid()}") for name in ("new", "old"))
     moved = placed = False
     try:
         shutil.rmtree(fresh, ignore_errors=True)
         _write_files(files, fresh)
         guide_tmp.write_bytes(guide_text.encode("utf-8"))
         shutil.copymode(guide, guide_tmp)
+        if script_text is not None:
+            script_tmp.write_bytes(script_text.encode("utf-8", "surrogateescape"))
+            shutil.copymode(script, script_tmp)
+            shutil.copy2(script, old_script)
+            os.replace(script_tmp, script)
         if target.exists():
             target.rename(old)
             moved = True
@@ -1185,10 +1280,13 @@ def _replace(root: Path, files: dict[str, bytes], guide_text: str) -> None:
             shutil.rmtree(target, ignore_errors=True)
         if moved:
             old.rename(target)
+        if old_script.is_file():
+            old_script.rename(script)
         raise
     finally:
         shutil.rmtree(fresh, ignore_errors=True)
-        guide_tmp.unlink(missing_ok=True)
+        for path in (guide_tmp, script_tmp, old_script):
+            path.unlink(missing_ok=True)
     shutil.rmtree(old, ignore_errors=True)
 
 
@@ -1367,12 +1465,14 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("fill", help="set options the mapping left open")
     p.add_argument("--stage", type=Path, required=True)
     p.add_argument("values", nargs="+", metavar="OPTION=VALUE")
-    p = sub.add_parser("diff", help="what applying a stage would change")
-    p.add_argument("--stage", type=Path, required=True)
+    show = sub.add_parser("diff", help="what applying a stage would change")
     p = sub.add_parser("apply", help="write a staged theme into the guide")
-    p.add_argument("--stage", type=Path, required=True)
-    p.add_argument("--keep", action="append", default=[], metavar="PATH", help="leave a file you changed as it is")
-    p.add_argument("--take", action="append", default=[], metavar="PATH", help="replace a file you changed")
+    p.add_argument("--add-hook", action="store_true",
+                   help="also add the lines pandoc/render.sh lacks (gfm guides from before toolkit 0.10.0)")
+    for command in (show, p):
+        command.add_argument("--stage", type=Path, required=True)
+        command.add_argument("--keep", action="append", default=[], metavar="PATH", help="leave a file you changed as it is")
+        command.add_argument("--take", action="append", default=[], metavar="PATH", help="replace a file you changed")
     p = sub.add_parser("status", help="the origin of the guide's theme and a newer version of its pack")
     p.add_argument("--root", type=Path, required=True)
     p = sub.add_parser("migrate", help="stage a theme that replaces branding.theme and branding.color")
@@ -1405,15 +1505,21 @@ def _run(args: argparse.Namespace) -> int:
     elif args.cmd == "fill":
         _print_stage(fill(args.stage, _pairs(args.values)))
     elif args.cmd == "diff":
-        changes = diff(args.stage)
+        keep, take = set(args.keep), set(args.take)
+        changes = diff(args.stage, keep, take)
+        for rel in merge(args.stage, keep, take).carried if keep or take else []:
+            print(f"kept {rel} (a file you keep refers to it)")
         for change in changes:
             print(f"{change.kind} {change.path}" + (" (you changed it since it was adopted)" if change.author_changed
                                                     else ""))
             print("".join(f"    {project_theme.printable(line)}\n" for line in change.text.splitlines()), end="")
         if not changes:
             print("no file of theme/ changes")
+        if lines := hook_lines(load_stage(args.stage).root):
+            print(f"changed {project_theme.HOOK_FILE} (applies the theme; apply --add-hook adds these lines)")
+            print("".join(f"    {line}\n" for line in lines.splitlines()), end="")
     elif args.cmd == "apply":
-        apply(args.stage, set(args.keep), set(args.take))
+        apply(args.stage, set(args.keep), set(args.take), args.add_hook)
         print(f"applied to {load_stage(args.stage).root}")
     elif args.cmd == "status":
         print(status(args.root))

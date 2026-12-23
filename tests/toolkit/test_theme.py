@@ -455,6 +455,28 @@ def test_plain_theme_files_pass(fmt, tmp_path):
     assert theme.check_files(plain(fmt, tmp_path / "theme"), "theme") == []
 
 
+@pytest.mark.parametrize("rel,text,names", [
+    ("css/a.css", '@import "b.css"; a { background: url(../img/x.png?v#y) } b { c: url(https://x/y.png) }',
+     {"css/b.css", "img/x.png"}),
+    ("a.css", "a{background:url(../x.png)} b{background:url(/y.png)} c{d:url(data:x)} /* url(z.png) */", set()),
+    ("a.css", 'a{background:url("b.png")} c{content:"open', {"b.png"}),
+    ("img/a.svg", '<svg xmlns:xlink="x"><text>it\'s</text><use href="#a"/><image xlink:href="b.png"/>'
+                  '<g style="fill:url(c.svg#g)"/><style>a{fill:url(d.svg#g)}</style></svg>',
+     {"img/b.png", "img/c.svg", "img/d.svg"}),
+    ("a.svg", '<!DOCTYPE svg [<!ENTITY a "b">]><svg><image href="b.png"/></svg>', set()),
+    ("a.svg", "<svg>", set()),
+    ("notes.txt", "url(a.png)", set()),
+])
+def test_named_files(rel, text, names):
+    assert theme.named_files(rel, text.encode()) == names
+
+
+def test_named_files_of_a_theme(base):
+    assert theme.named_files("theme.yaml", (base / "theme.yaml").read_bytes()) == {
+        "extra.css", "fonts/Karla-OFL.txt", "fonts/Karla-VF.woff2", "fonts/SpaceGrotesk-OFL.txt",
+        "fonts/SpaceGrotesk-VF.woff2"}
+
+
 # --- colors ------------------------------------------------------------------------------
 
 
