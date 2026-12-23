@@ -2,7 +2,7 @@
 every page renders to the same image. File metadata does not count.
 
   uv run --no-project --with pypdfium2 --with pillow python tests/adapters/pdfsame.py A.pdf B.pdf
-  ... pdfsame.py --color A.pdf PAGE '#rrggbb'    share of the page's pixels in that color (0 to 1)
+  ... pdfsame.py --color A.pdf PAGE '#rrggbb'    share of the page's (or a PNG's) pixels in that color (0 to 1)
 
   ... pdfsame.py --band-text A.pdf '#rrggbb'     the text color in the title band of that color
   ... pdfsame.py --images A.png B.png            two screenshots
@@ -23,7 +23,8 @@ def pages(path: str) -> list:
 
 
 def color_share(path: str, page: int, color: str) -> float:
-    image = pdfium.PdfDocument(path)[page - 1].render(scale=SCALE).to_pil().convert("RGB")
+    image = (Image.open(path) if path.endswith(".png") else
+             pdfium.PdfDocument(path)[page - 1].render(scale=SCALE).to_pil()).convert("RGB")
     want = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
     counts = image.getcolors(maxcolors=image.width * image.height)
     hits = sum(n for n, got in counts if all(abs(a - b) <= 2 for a, b in zip(got, want)))

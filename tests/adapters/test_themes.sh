@@ -79,6 +79,7 @@ expect() {
   fi
 }
 pdfpy() { uv run --quiet --no-project --with pypdfium2 --with pillow python "$REPO/tests/adapters/pdfsame.py" "$@"; }
+checksum() { (cd "$1" && find . -type f ! -path './node_modules/*' ! -path '*/.git/*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256); }
 the_pdf() { find "$1/dist" -maxdepth 1 -name '*.pdf' ! -name '*INTERNAL*' | head -1; }
 
 # same_site <name> <dir a> <dir b>
@@ -179,6 +180,87 @@ print_cases() {
   cp "$tmp/theme.json" "$info"
 }
 
+# without_network <command...>: run it, with everything it starts, where the operating system
+# refuses every connection. Fails with 125 when this system has no way to do that.
+without_network() {
+  if [[ -x /usr/bin/sandbox-exec ]]; then
+    /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network*)' "$@"
+  elif unshare -rn true 2>/dev/null; then
+    unshare -rn "$@"
+  else
+    return 125
+  fi
+}
+
+# record_requests <log>: a proxy that refuses every request and writes the ones for another host
+# to the log: CONNECT, or a full URL. A plain `GET /` asks this server itself, as tools do that
+# look at every new local port; no program sends its proxy one. The URL goes to proxy.url.
+record_requests() {
+  rm -f "$tmp/proxy.url"
+  python3 - "$1" >"$tmp/proxy.url" <<'PY' &
+import http.server
+import sys
+
+class Refuse(http.server.BaseHTTPRequestHandler):
+    def refuse(self):
+        if self.command == "CONNECT" or "://" in self.path:
+            with open(sys.argv[1], "a") as log:
+                log.write(self.requestline + "\n")
+        self.send_error(502)
+    do_CONNECT = do_GET = do_HEAD = do_POST = refuse
+
+    def log_message(self, *args):
+        pass
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuse)
+print(f"http://127.0.0.1:{server.server_port}", flush=True)
+server.serve_forever()
+PY
+  proxy_pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -s "$tmp/proxy.url" ]] && break; sleep 0.5; done
+}
+
+# offline_builds <format> <guide dir> <epoch>: SC-003, a build makes no network request for theme
+# content. The caches of the tools are filled by the builds before, and uv is told not to look for
+# newer packages. First with every connection refused by the system: the output must be the same.
+# A request that fails unnoticed would pass that, so then again with a proxy that records.
+offline_builds() {
+  local fmt=$1 dir=$2 epoch=$3 log_file=$tmp/requests-$1
+  without_network curl -s -m 5 -o /dev/null https://pypi.org
+  case $? in
+    0) failed "$fmt: the network is still there without_network" ;;
+    125) echo "SKIP themes: $fmt: build without a network (needs sandbox-exec or unshare -rn)" ;;
+    *)
+      if make -C "$dir" clean >"$log" 2>&1 \
+         && UV_OFFLINE=1 SOURCE_DATE_EPOCH=$epoch without_network make -C "$dir" site >"$log" 2>&1 \
+         && UV_OFFLINE=1 SOURCE_DATE_EPOCH=$epoch without_network make -C "$dir" print-pdf >"$log" 2>&1; then
+        same_site "$fmt: the same site with every connection refused (SC-003)" "$tmp/first-$fmt/site" "$dir/build/site"
+        same_pdf "$fmt: the same PDF with every connection refused (SC-003)" "$tmp/first-$fmt"/*.pdf "$(the_pdf "$dir")"
+      else
+        failed "$fmt: build with every connection refused"; tail -20 "$log"
+      fi ;;
+  esac
+  : >"$log_file"
+  record_requests "$log_file"
+  local proxy; proxy=$(cat "$tmp/proxy.url")
+  curl -s -m 5 -o /dev/null -x "$proxy" https://example.com
+  curl -s -m 5 -o /dev/null -x "$proxy" http://example.com/x
+  if [[ $(cat "$log_file") != "CONNECT example.com:443 HTTP/1.1"$'\n'"GET http://example.com/x HTTP/1.1" ]]; then
+    failed "$fmt: the recording proxy does not work ($(cat "$log_file"))"
+  else
+    : >"$log_file"
+    if make -C "$dir" clean >"$log" 2>&1 \
+       && env HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" ALL_PROXY="$proxy" http_proxy="$proxy" https_proxy="$proxy" \
+            all_proxy="$proxy" NODE_USE_ENV_PROXY=1 UV_OFFLINE=1 make -C "$dir" site print-pdf >"$log" 2>&1 \
+       && [[ ! -s $log_file ]]; then
+      pass "$fmt: a proxy sees no request during the build of the site and the PDF (SC-003)"
+    else
+      failed "$fmt: requests during the build: $(sort -u "$log_file" | head -5)"; tail -5 "$log"
+    fi
+  fi
+  kill "$proxy_pid" 2>/dev/null
+}
+
 own_theme() {
   local fmt=$1 dir=$tmp/own-$1 epoch got fonts others share
   epoch=$(date +%s)
@@ -232,6 +314,8 @@ own_theme() {
   else
     failed "$fmt: second build"; tail -20 "$log"
   fi
+
+  offline_builds "$fmt" "$dir" "$epoch"
 
   if [[ $fmt == gfm ]]; then print_cases "$dir"; fi
 
@@ -415,6 +499,29 @@ if wants catalog; then
     fi
   done
 
+  # A gfm guide from before toolkit 0.10.0: the hook comes with the theme, or not at all.
+  dir=$tmp/builtin-gfm
+  python3 - "$dir/pandoc/render.sh" <<'PY'
+import sys
+text = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(text[:text.index("# The project theme")] + 'echo "rendered $out"\n')
+PY
+  cp "$dir/pandoc/render.sh" "$tmp/render.sh"
+  if adopt "$dir" base; then
+    failed "gfm: a theme was written although the build ignores it"
+  elif cmp -s "$dir/pandoc/render.sh" "$tmp/render.sh" && grep -q -- '--add-hook adds them' "$tmp/stage.log"; then
+    pass "gfm: a guide without the hook gets neither the theme nor the hook without --add-hook"
+  else
+    failed "gfm: adopt without the hook"; tail -5 "$tmp/stage.log"
+  fi
+  if [[ $(pack diff --stage "$tmp/stage") == *"changed pandoc/render.sh"* ]] \
+     && pack apply --stage "$tmp/stage" --add-hook >"$log" 2>&1 && adopt "$dir" neutral \
+     && make -C "$dir" site >"$log" 2>&1 && got=$(probe gfm "$dir"); then
+    expect "gfm: the hook is shown with the pack, added by apply, and applies the theme" "$got" 'd["linkColor"] == "rgb(0, 102, 204)"'
+  else
+    failed "gfm: apply --add-hook"; tail -5 "$log"
+  fi
+
   # US3: a pack from the catalog, mapped for MkDocs. US4: switch, update, and refuse.
   dir=$tmp/builtin-mkdocs
   if adopt "$dir" both && build_pdf "mkdocs adopted both" "$dir" && got=$(probe mkdocs "$dir"); then
@@ -439,6 +546,15 @@ if wants catalog; then
   else
     failed "update without a decision"; cat "$tmp/stage.log"
   fi
+  # The author keeps the file: the preview shows the merged theme, and the guide waits.
+  before=$(checksum "$dir")
+  if (cd "$dir" && uv run --quiet tools/guide/themepreview.py --root . --stage "$tmp/stage" --out "$tmp/merged" --keep theme.yaml) >"$log" 2>&1 \
+     && awk -v s="$(pdfpy --color "$tmp/merged/start.png" 1 '#003344')" 'BEGIN { exit !(s > 0.01) }' \
+     && [[ $(checksum "$dir") == "$before" ]]; then
+    pass "the preview shows the header the author keeps, before anything is written"
+  else
+    failed "preview of a kept theme.yaml"; tail -5 "$log"
+  fi
   if pack apply --stage "$tmp/stage" --take theme.yaml >"$log" 2>&1 && build_pdf "mkdocs updated both" "$dir" && got=$(probe mkdocs "$dir"); then
     expect "mkdocs: the taken update shows" "$got" 'd["linkColor"] == "rgb(122, 47, 143)" and d["headerBackground"] == "rgb(43, 29, 26)"'
   else
@@ -459,7 +575,6 @@ if wants catalog; then
 fi
 
 # --- drafting: gaps, preview, approval (US5, SC-006) --------------------------------------------
-checksum() { (cd "$1" && find . -type f ! -path './node_modules/*' ! -path '*/.git/*' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256); }
 # preview_of <name> <root to compare> <guide dir> <pack>: stage and preview; the guide stays as it is.
 preview_of() {
   local before images=$tmp/preview-$1
