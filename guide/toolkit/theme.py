@@ -128,6 +128,13 @@ class Option:
 
 
 @dataclass
+class Gap:
+    """An option the mapping of a design intent cannot set, and why."""
+    option: str                     # "alternate.<option>" for the second scheme
+    reason: str
+
+
+@dataclass
 class AdapterTheme:
     format: str
     contract: int
@@ -172,10 +179,11 @@ def _got(value: Any) -> str:
 
 
 class _Parser:
-    """Collects the problems of one theme file; where is the file's location in messages."""
+    """Collects the problems of one theme or intent file; where is the file's location in
+    messages. Without base (an intent from a catalog index) no file is looked up."""
 
-    def __init__(self, base: Path, where: str):
-        self.base, self.where = Path(base), where
+    def __init__(self, base: Path | None, where: str):
+        self.base, self.where = Path(base) if base is not None else None, where
         self.problems: Pairs = []
 
     def add(self, key: str, message: str) -> None:
@@ -225,6 +233,8 @@ class _Parser:
         if rel.suffix.lower() not in suffixes:
             self.add(key, f"must be a {', '.join(suffixes)} file (got {value})")
             return None
+        if self.base is None:
+            return rel.as_posix()
         path = self.base / rel
         if not path.is_file():
             self.add(key, f"file not found: {value}")
@@ -994,6 +1004,94 @@ def _glyphs_with_uv(root: Path) -> Pairs:
     if proc.returncode not in (0, 1) or (proc.returncode == 1 and not proc.stdout.strip()):
         return [(THEME_FILE, f"cannot check the fonts ({_got(proc.stderr)})")]
     return [(loc, msg) for loc, _, msg in (line.partition(": ") for line in proc.stdout.splitlines()) if msg]
+
+
+# --- the design intent of a theme pack and its mapping (research R3) -----------------------------
+
+INTENT_ROLES = ("header_background", "header_text", "accent", "rule", "page_background", "text", "surface")
+INTENT_KEYS = ("schema", "description", "scheme", "colors", "alternate", "fonts")
+
+
+def parse_intent(data: Any, base: Path | None, where: str = "intent.yaml") -> tuple[dict | None, Pairs]:
+    """A pack's intent.yaml as {scheme, colors, alternate, fonts, description} (None when it
+    has problems) and its problems. base is the pack directory; None skips the font files."""
+    if not isinstance(data, dict):
+        return None, [(where, "must be a mapping")]
+    p = _Parser(base, where)
+    p.mapping(data, "", INTENT_KEYS)
+    if data.get("schema") != SCHEMA or not _is_int(data.get("schema")):
+        p.add("schema", f"unsupported schema version {_got(data.get('schema'))} (expected {SCHEMA})")
+    description = data.get("description")
+    if not isinstance(description, str) or not description.strip():
+        p.add("description", "must be text")
+    scheme = data.get("scheme")
+    if scheme not in SCHEMES:
+        p.add("scheme", f"must be light or dark (got {_got(scheme)})")
+    out: dict[str, Any] = {"scheme": scheme, "description": description}
+    for key in ("colors", "alternate"):
+        raw = p.mapping(data.get(key), key, INTENT_ROLES)
+        out[key] = {}
+        if key == "alternate" and not raw:
+            continue
+        for role in INTENT_ROLES:
+            if raw.get(role) is None:
+                p.add(f"{key}.{role}", "required")
+            else:
+                out[key][role] = (p.rule if role == "rule" else p.color)(raw[role], f"{key}.{role}")
+    fonts = p.mapping(data.get("fonts"), "fonts", ROLES)
+    out["fonts"] = {}
+    for role in ROLES:
+        if fonts.get(role) is None:
+            p.add(f"fonts.{role}", "required")
+        else:
+            out["fonts"][role] = p.font(fonts[role], f"fonts.{role}")
+    return (None, p.problems) if p.problems else (out, [])
+
+
+def _map_colors(colors: dict, scheme: str, adapter: AdapterTheme) -> tuple[dict[str, Any], list[Gap]]:
+    values: dict[str, Any] = {}
+    gaps: list[Gap] = []
+    for name, option in adapter.colors.items():
+        if option.source is None:
+            gaps.append(Gap(name, "no source"))
+            continue
+        value = colors[option.source]
+        if option.shade is not None:        # darker on a light page means lighter on a dark one
+            value = shade(value, option.shade if scheme == "light" else 2 - option.shade)
+        values[name] = value
+    unreadable = []
+    for name, option in adapter.colors.items():
+        if name in values and option.contrast in values:
+            ratio = contrast(values[name], values[option.contrast])
+            if ratio < MIN_CONTRAST:
+                unreadable.append(name)
+                gaps.append(Gap(name, f"contrast {_ratio(ratio)} on {option.contrast}"))
+    sources = {adapter.colors[name].source for name in unreadable}
+    for name, option in adapter.colors.items():
+        # A shade of an unreadable color goes as well: unset, it follows the color that fills
+        # the gap (the link hover color).
+        if name in unreadable or (option.shade is not None and option.source in sources):
+            values.pop(name, None)
+    return values, gaps
+
+
+def map_intent(intent: dict, adapter: AdapterTheme) -> tuple[Theme, list[Gap]]:
+    """The project theme an adapter makes of a design intent (parse_intent), and the options
+    it cannot set. The same intent always gives the same theme."""
+    scheme = intent["scheme"]
+    colors, gaps = _map_colors(intent["colors"], scheme, adapter)
+    alternate: dict[str, Any] = {}
+    if adapter.alternate and intent["alternate"]:
+        alternate, more = _map_colors(intent["alternate"], "dark" if scheme == "light" else "light", adapter)
+        gaps += [Gap(f"alternate.{gap.option}", gap.reason) for gap in more]
+    roles = intent["colors"]
+    pdf: dict[str, Any] = {"band_background": roles["header_background"], "band_text": roles["header_text"],
+                           "band_rule": roles["rule"]}
+    if contrast(roles["accent"], "#ffffff") >= MIN_CONTRAST:    # the PDF page is white
+        pdf["accent"] = roles["accent"]
+    pdf.update(PDF_FONTS)
+    return Theme(adapter=adapter.format, contract=adapter.contract, scheme=scheme, colors=colors, alternate=alternate,
+                 fonts=dict(intent["fonts"]), pdf=pdf), gaps
 
 
 # --- output shared by the adapters ------------------------------------------------------------

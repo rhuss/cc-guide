@@ -712,3 +712,80 @@ def test_apply_gfm_refuses_an_invalid_theme(tmp_path, capsys):
     assert theme.main(["apply-gfm", str(out), "--root", str(root)]) == 1
     assert "not a theme option of the gfm adapter" in capsys.readouterr().err
     assert (out / "_assets" / "page.css").read_text() == "body { color: red; }\n"
+
+
+# --- mapping a design intent (T018, contracts/adapter-theme.md) ----------------------------------
+
+PACKS = THEMES / "packs"
+
+
+def intent_of(name: str, **changes) -> dict:
+    raw = yaml.safe_load((PACKS / name / "intent.yaml").read_text())
+    raw.update(changes)
+    out, problems = theme.parse_intent(raw, PACKS / name)
+    assert problems == []
+    return out
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("name", ["antora-only", "mkdocs-only", "both", "low-contrast"])
+def test_map_fixture_intents(name, fmt):
+    mapped, gaps = theme.map_intent(intent_of(name), adapter(fmt))
+    again, _ = theme.map_intent(intent_of(name), adapter(fmt))
+    assert theme.dump(mapped) == theme.dump(again)
+    parsed, problems = theme.parse(yaml.safe_load(theme.dump(mapped)), adapter(fmt), PACKS / name)
+    assert problems == [] and parsed == mapped
+    if name == "low-contrast":
+        assert gaps == [theme.Gap("accent", "contrast 2.2:1 on page_background")]
+        assert set(mapped.colors) == OPTIONS[fmt] - {"accent", "accent_hover"} and "accent" not in mapped.pdf
+    else:
+        assert gaps == [] and set(mapped.colors) == OPTIONS[fmt] and set(mapped.pdf) == set(theme.PDF_KEYS)
+
+
+def test_mapped_values():
+    mapped, _ = theme.map_intent(intent_of("both"), adapter("antora"))
+    assert mapped.colors["accent"] == "#a83a26" and mapped.colors["accent_hover"] == theme.shade("#a83a26", 0.75)
+    assert mapped.colors["sidebar_background"] == "#f6f1ee" and mapped.colors["header_rule"] == "none"
+    assert mapped.alternate == {}                                           # no scheme switch in Antora
+    assert mapped.pdf["band_background"] == "#2b1d1a" and mapped.pdf["heading_font"] == "heading"
+    mapped, _ = theme.map_intent(intent_of("both"), adapter("mkdocs"))
+    assert mapped.alternate["accent_hover"] == theme.shade("#ff9e8a", 1.25)     # a dark scheme gets lighter
+    assert mapped.alternate["code_background"] == "#2c211e"
+
+
+def test_default_scheme_is_used_without_a_scheme_switch():
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
+    dark = intent_of("both", scheme="dark", colors=raw["alternate"], alternate=raw["colors"])
+    mapped, gaps = theme.map_intent(dark, adapter("gfm"))
+    assert gaps == [] and mapped.scheme == "dark" and mapped.colors["page_background"] == "#201816"
+    assert "accent" not in mapped.pdf                                       # too pale for a white page
+
+
+def test_an_option_without_a_source_is_a_gap():
+    options = adapter("gfm")
+    options.colors["accent"].source = None
+    mapped, gaps = theme.map_intent(intent_of("both"), options)
+    assert gaps == [theme.Gap("accent", "no source")] and "accent" not in mapped.colors
+
+
+def test_gaps_of_the_second_scheme():
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
+    raw["alternate"]["text"] = "#443322"
+    _, gaps = theme.map_intent(intent_of("both", alternate=raw["alternate"]), adapter("mkdocs"))
+    assert [gap.option for gap in gaps] == ["alternate.text"]
+
+
+@pytest.mark.parametrize("change,problem", [
+    (lambda d: d["colors"].pop("surface"), ("intent.yaml:colors.surface", "required")),
+    (lambda d: d["alternate"].pop("text"), ("intent.yaml:alternate.text", "required")),
+    (lambda d: d["fonts"].pop("code"), ("intent.yaml:fonts.code", "required")),
+    (lambda d: d["colors"].update(link="#112233"), ("intent.yaml:colors.link", "unknown key")),
+    (lambda d: d.update(description=" "), ("intent.yaml:description", "must be text")),
+    (lambda d: d.pop("scheme"), ("intent.yaml:scheme", "must be light or dark (got null)")),
+    (lambda d: d["colors"].update(accent="red"), ("intent.yaml:colors.accent", "must be a #rrggbb color (got red)")),
+    (lambda d: d["colors"].update(rule=None), ("intent.yaml:colors.rule", "required")),
+])
+def test_intent_problems(change, problem):
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
+    change(raw)
+    assert theme.parse_intent(raw, PACKS / "both") == (None, [problem])
