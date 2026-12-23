@@ -1,0 +1,9 @@
+schema: 1
+name: mkdocs-only
+title: MkDocs Only
+description: Plum header for MkDocs guides.
+version: 1.0.0
+author: Fixture Author
+license: Apache-2.0 AND OFL-1.1
+backends:
+  mkdocs: {contract: 1, variant: native, preview: previews/mkdocs.png}
