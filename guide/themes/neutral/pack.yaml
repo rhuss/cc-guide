@@ -1,0 +1,11 @@
+schema: 1
+name: neutral
+title: Neutral
+description: Black header with a red rule and the Red Hat fonts.
+version: 1.0.0
+author: cc-guide
+license: MIT AND OFL-1.1
+backends:
+  antora: {contract: 1, variant: native, preview: previews/antora.png}
+  mkdocs: {contract: 1, variant: mapped, preview: previews/mkdocs.png}
+  gfm: {contract: 1, variant: mapped, preview: previews/gfm.png}

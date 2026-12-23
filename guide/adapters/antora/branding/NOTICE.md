@@ -28,6 +28,8 @@ The `fonts/` directory holds the variable web fonts of the Red Hat font family, 
 
 The fonts are covered by the OFL, not by the license of this plugin. A guide with `theme: neutral` publishes them under `_/font/` in its built site, always together with `OFL.txt`. Logos with outlined text (`wordmark`, and `logo_text` with `theme: neutral`) are a rendering of Red Hat Display glyphs into SVG paths; they are documents made with the fonts, not modified versions of the fonts.
 
+The built-in theme pack `neutral` (`guide/themes/neutral/fonts/`) carries an identical copy, because a pack must be self-contained; a test compares the two. Copy the files there after an update.
+
 `fonts/update-fonts.py` downloads a release and rewrites `fonts/fonts.yaml`; it stays in the plugin and is not copied into guide projects.
 
 ## Trademark

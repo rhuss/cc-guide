@@ -1,0 +1,1249 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml"]
+# ///
+"""Theme packs: list them, adopt one into a guide's project theme, check and publish them.
+
+A theme pack is a directory with a manifest (pack.yaml), a backend-neutral design intent
+(intent.yaml), optional ready-made variants per backend, fonts with licenses, and previews
+(specs/010-theme-packs, contracts/pack-format.md). The built-in packs `base` and `neutral`
+ship with the plugin in ../themes/; all others come from the latest release of the central
+catalog, or from the catalog CC_GUIDE_THEME_CATALOG names (an https URL or a directory).
+
+Run this script from the plugin, not from a guide project: the built-in packs live there.
+Adoption is stage, show, apply: `stage` writes the proposal into a directory outside the
+guide, `diff` shows what would change, and only `apply` writes into the guide. A pack is
+untrusted data; its files must match the checksums of the catalog index and pass the same
+checks as a hand-written theme.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+import theme as project_theme
+from theme import AdapterTheme, Gap, Pairs, Theme
+
+HERE = Path(__file__).resolve().parent
+THEMES_DIR = HERE.parent / "themes"             # the built-in packs
+ADAPTERS_DIR = HERE.parent / "adapters"
+BUILTIN = ("base", "neutral")                   # reserved names, listed in this order
+FORMATS = ("antora", "mkdocs", "gfm")
+
+MANIFEST, INTENT, INDEX = "pack.yaml", "intent.yaml", "index.json"
+MANIFEST_KEYS = ("schema", "name", "title", "description", "version", "author", "license", "backends")
+BACKEND_KEYS = ("contract", "variant", "preview")
+VARIANTS = ("native", "mapped", "drafted")
+NAME_RE = re.compile(r"[a-z0-9-]{2,40}")
+VERSION_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
+DESCRIPTION_MAX = 120
+MAX_BYTES = 20_000_000                          # a pack, packed and unpacked
+CATALOG_ENV = "CC_GUIDE_THEME_CATALOG"
+CATALOG_URL = "https://github.com/rhuss/cc-guide-themes/releases/latest/download"
+OPEN_SECONDS, READ_SECONDS = 5, 30              # until a catalog answers, and in total
+
+
+class PackError(Exception):
+    """A pack, a catalog, or a guide that cannot be used; code is the exit status (1, or 3
+    when a native variant was made for another adapter contract)."""
+
+    def __init__(self, message: str, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
+def _lines(problems: Pairs) -> str:
+    return "\n".join(f"{loc}: {msg}" for loc, msg in problems)
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# --- packs -------------------------------------------------------------------------
+
+
+@dataclass
+class Backend:
+    contract: int
+    variant: str                    # native, mapped, or drafted
+    preview: str
+
+
+@dataclass
+class Manifest:
+    name: str
+    title: str
+    description: str
+    version: str
+    author: str
+    license: str
+    backends: dict[str, Backend]
+
+
+@dataclass
+class Pack:
+    path: Path
+    manifest: Manifest
+    intent: dict | None             # theme.parse_intent; None for the built-in base
+    raw: dict = field(default_factory=dict)     # {"manifest": ..., "intent": ...} as in the index
+
+
+def parse_manifest(data: Any, base: Path | None) -> tuple[Manifest | None, Pairs]:
+    """pack.yaml's content and its problems. base is the pack directory; None (an index
+    entry) skips the directory name and the preview files."""
+    if not isinstance(data, dict):
+        return None, [(MANIFEST, "must be a mapping")]
+    p = project_theme._Parser(base, MANIFEST)
+    p.mapping(data, "", MANIFEST_KEYS)
+    if data.get("schema") != 1 or isinstance(data.get("schema"), bool):
+        p.add("schema", f"unsupported schema version {project_theme._got(data.get('schema'))} (expected 1)")
+    name = data.get("name")
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        p.add("name", f"must be 2 to 40 of a-z, 0-9, and - (got {project_theme._got(name)})")
+    elif base is not None and base.name != name:
+        p.add("name", f"must equal the directory name {base.name} (got {name})")
+    for key in ("title", "description", "author", "license"):
+        value = data.get(key)
+        if not isinstance(value, str) or not value.strip() or not value.isprintable():
+            p.add(key, "must be one non-empty line of text")
+        elif key == "description" and len(value) > DESCRIPTION_MAX:
+            p.add(key, f"must have at most {DESCRIPTION_MAX} characters (got {len(value)})")
+    version = data.get("version")
+    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
+        p.add("version", f"must be MAJOR.MINOR.PATCH (got {project_theme._got(version)})")
+    backends: dict[str, Backend] = {}
+    raw = p.mapping(data.get("backends"), "backends")
+    if not raw:
+        p.add("backends", "must name at least one backend")
+    for backend, entry in raw.items():
+        key = f"backends.{backend}"
+        if not isinstance(backend, str) or not NAME_RE.fullmatch(backend):
+            p.add(key, "not a backend name")
+            continue
+        entry = p.mapping(entry, key, BACKEND_KEYS)
+        contract, variant = entry.get("contract"), entry.get("variant")
+        if not project_theme._is_int(contract) or contract < 1:
+            p.add(f"{key}.contract", f"must be a contract number (got {project_theme._got(contract)})")
+        if variant not in VARIANTS:
+            p.add(f"{key}.variant", f"must be native, mapped, or drafted (got {project_theme._got(variant)})")
+        if entry.get("preview") is None:
+            p.add(f"{key}.preview", "required")
+            preview = None
+        else:
+            preview = p.path(entry["preview"], f"{key}.preview", project_theme.IMAGES)
+        backends[backend] = Backend(contract, variant, preview or "")
+    if p.problems:
+        return None, p.problems
+    return Manifest(name=name, title=data["title"], description=data["description"], version=version,
+                    author=data["author"], license=data["license"], backends=backends), []
+
+
+def _read_yaml(path: Path, name: str) -> tuple[Any, Pairs]:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8")), []
+    except FileNotFoundError:
+        return None, [(name, "missing")]
+    except (OSError, ValueError, yaml.YAMLError) as err:
+        return None, [(name, f"cannot be read as YAML ({project_theme._got(err)})")]
+
+
+def _read_pack(path: Path) -> tuple[Pack | None, Pairs]:
+    """A pack directory's manifest and intent, and their problems."""
+    path = Path(path).resolve()
+    data, problems = _read_yaml(path / MANIFEST, MANIFEST)
+    if problems:
+        return None, problems
+    manifest, problems = parse_manifest(data, path)
+    raw, intent = {"manifest": data}, None
+    # Only the built-in base has no intent: it sets nothing and is native for every adapter.
+    if path != THEMES_DIR.resolve() / "base":
+        intent_data, more = _read_yaml(path / INTENT, INTENT)
+        if not more:
+            intent, more = project_theme.parse_intent(intent_data, path, INTENT)
+        problems = problems + more
+        raw["intent"] = intent_data
+    if problems:
+        return None, problems
+    return Pack(path, manifest, intent, raw), []
+
+
+def load_pack(path: Path) -> Pack:
+    """A pack directory as a Pack. Raises PackError with one line per problem."""
+    pack, problems = _read_pack(path)
+    if pack is None:
+        raise PackError(_lines(problems))
+    return pack
+
+
+def adapter_theme(fmt: str) -> AdapterTheme | None:
+    """The theme contract of one of the plugin's adapters."""
+    path = ADAPTERS_DIR / fmt / "adapter.yaml"
+    return project_theme.load_adapter_theme(path) if path.is_file() else None
+
+
+# --- variants ------------------------------------------------------------------------------
+
+
+def _native_files(pack: Pack, fmt: str) -> dict[str, bytes]:
+    """The files of a pack's native variant: the shared fonts and licenses its theme.yaml
+    names, then everything in variants/<fmt>/, which wins for the same path."""
+    folder = pack.path / "variants" / fmt
+    data, problems = _read_yaml(folder / "theme.yaml", f"variants/{fmt}/theme.yaml")
+    if problems:
+        raise PackError(_lines(problems))
+    files: dict[str, bytes] = {}
+    fonts = data.get("fonts") if isinstance(data, dict) else None
+    for font in fonts.values() if isinstance(fonts, dict) else []:
+        faces = font.get("files") if isinstance(font, dict) else None
+        named = [f.get("file") for f in faces if isinstance(f, dict)] if isinstance(faces, list) else []
+        for rel in [font.get("license") if isinstance(font, dict) else None, *named]:
+            if isinstance(rel, str) and project_theme.PATH_RE.fullmatch(rel) and ".." not in PurePosixPath(rel).parts \
+                    and not rel.startswith("/") and (pack.path / rel).is_file():
+                files[PurePosixPath(rel).as_posix()] = (pack.path / rel).read_bytes()
+    for rel in project_theme._walk(folder)[0]:
+        files[rel] = (folder / rel).read_bytes()
+    return files
+
+
+def _mapped_files(pack: Pack, adapter: AdapterTheme) -> tuple[dict[str, bytes], list[Gap]]:
+    """The project theme an adapter maps the pack's intent to, with its fonts and licenses."""
+    if pack.intent is None:
+        raise PackError(f"{pack.manifest.name}: no variant and no design intent for {adapter.format}")
+    mapped, gaps = project_theme.map_intent(pack.intent, adapter)
+    files = {"theme.yaml": project_theme.dump(mapped).encode()}
+    for font in mapped.fonts.values():
+        for rel in (font.license, *(face.file for face in font.files)):
+            files[rel] = (pack.path / rel).read_bytes()
+    return files, gaps
+
+
+def _write_files(files: dict[str, bytes], dest: Path) -> None:
+    for rel, data in files.items():
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
+def _theme_problems(files: dict[str, bytes], adapter: AdapterTheme) -> tuple[Theme | None, Pairs]:
+    """Check a set of theme files the way a guide's theme/ is checked."""
+    with tempfile.TemporaryDirectory(prefix="guide-theme-") as tmp:
+        base = Path(tmp) / project_theme.THEME_DIR
+        base.mkdir()
+        _write_files(files, base)
+        problems = project_theme.check_files(base, project_theme.THEME_DIR)
+        theme, more = project_theme._load(Path(tmp), adapter)
+        return theme, problems + more
+
+
+# --- the pack check (FR-022) ------------------------------------------------------------------
+
+
+def _in_variant(loc: str) -> bool:
+    return loc.startswith("variants/")
+
+
+def _variant_problems(pack: Pack, fmt: str, backend: Backend, states: dict[str, str]) -> Pairs:
+    """Problems of one declared backend; its state goes into states."""
+    adapter = adapter_theme(fmt)
+    key = f"{MANIFEST}:backends.{fmt}"
+    if adapter is None:
+        return [(key, f"no adapter for {fmt} in this plugin, or one without themes")]
+    if backend.contract != adapter.contract:
+        return [(f"{key}.contract", f"the {fmt} adapter has theme contract {adapter.contract} (got {backend.contract})")]
+    if backend.variant == "native":
+        states[fmt] = "native"
+        if not (pack.path / "variants" / fmt / "theme.yaml").is_file():
+            return [(f"{key}.variant", f"native, but variants/{fmt}/theme.yaml is missing")]
+        found = _theme_problems(_native_files(pack, fmt), adapter)[1]
+        return [(f"variants/{fmt}/{loc.removeprefix('theme/')}", msg) for loc, msg in found]
+    if pack.intent is None:
+        return [(f"{key}.variant", f"{backend.variant} needs a design intent")]
+    _, gaps = project_theme.map_intent(pack.intent, adapter)
+    missing = ", ".join(gap.option for gap in gaps)
+    states[fmt] = f"drafted (missing: {missing})" if gaps else "mapped"
+    if backend.variant == "mapped" and gaps:
+        return [(f"{key}.variant", "mapped, but the mapping leaves options unset: "
+                 + ", ".join(f"{gap.option} ({gap.reason})" for gap in gaps))]
+    if backend.variant == "drafted" and not gaps:
+        return [(f"{key}.variant", "drafted, but the mapping sets every option; declare it mapped")]
+    return []
+
+
+def check_pack(path: Path) -> tuple[Pairs, dict[str, str]]:
+    """The problems of a pack, and per declared backend how it is supported."""
+    path = Path(path).resolve()
+    if not path.is_dir():
+        return [(str(path), "not a directory")], {}
+    # A variant may refer to shared fonts, so its references and licenses are checked below
+    # on the files adoption would copy.
+    problems = [(loc, msg) for loc, msg in project_theme.check_files(path, "")
+                if not (_in_variant(loc) and (msg.startswith("reference to ") or msg.endswith("has no license file")))]
+    if any(msg == project_theme.LINKS_MSG for _, msg in problems):
+        return problems, {}
+    pack, more = _read_pack(path)
+    problems += more
+    states: dict[str, str] = {}
+    if pack is not None:
+        for fmt, backend in pack.manifest.backends.items():
+            problems += [p for p in _variant_problems(pack, fmt, backend, states) if p not in problems]
+    return problems, states
+
+
+# --- the catalog index (FR-021) -----------------------------------------------------------------
+
+
+def _archive(path: Path) -> tuple[bytes, dict[str, str]]:
+    """A pack as a zip archive and the checksums of its files. Entries are sorted, stored
+    without compression, and carry a fixed time, so the same pack gives the same bytes."""
+    out, sums = io.BytesIO(), {}
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+        for rel in project_theme._walk(path)[0]:
+            data = (path / rel).read_bytes()
+            sums[rel] = _sha(data)
+            info = zipfile.ZipInfo(rel, (1980, 1, 1, 0, 0, 0))
+            info.create_system, info.external_attr = 3, 0o644 << 16
+            zf.writestr(info, data)
+    return out.getvalue(), sums
+
+
+def build_index(src: Path, out: Path) -> None:
+    """Check every pack directory below src and write the catalog: index.json and one
+    archive per pack. Nothing is written when a pack has a problem."""
+    src, out = Path(src).resolve(), Path(out).resolve()
+    folders = sorted(p for p in src.iterdir() if p.is_dir() and not p.name.startswith(".")) if src.is_dir() else []
+    problems: list[str] = []
+    packs, archives = [], {}
+    for folder in folders:
+        if folder.name in BUILTIN:
+            problems.append(f"{folder.name}: the name is reserved for a built-in pack")
+            continue
+        found, _ = check_pack(folder)
+        if found:
+            problems += [f"{folder.name}/{loc}: {msg}" for loc, msg in found]
+            continue
+        pack = load_pack(folder)
+        data, sums = _archive(folder)
+        if len(data) > MAX_BYTES:
+            problems.append(f"{folder.name}: larger than {MAX_BYTES // 1_000_000} MB")
+            continue
+        name = f"{pack.manifest.name}-{pack.manifest.version}.zip"
+        archives[name] = data
+        packs.append({"manifest": pack.raw["manifest"], "intent": pack.raw["intent"], "archive": name, "files": sums})
+    if not folders:
+        problems.append(f"{src}: no packs")
+    if problems:
+        raise PackError("\n".join(problems))
+    out.mkdir(parents=True, exist_ok=True)
+    for name, data in archives.items():
+        (out / name).write_bytes(data)
+    (out / INDEX).write_text(json.dumps({"schema": 1, "packs": packs}, indent=2, sort_keys=True, ensure_ascii=False)
+                             + "\n", encoding="utf-8")
+
+
+# --- reading a catalog (research R12) --------------------------------------------------------------
+
+
+class CatalogError(PackError):
+    """The catalog cannot be reached or read; the message is one line."""
+
+
+def _allowed_url(url: str) -> bool:
+    """https, or plain http to this machine (tests)."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost"))
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """GitHub redirects release assets to another host; never to anything but https."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, D102
+        if urllib.parse.urlsplit(newurl).scheme != "https" and not (
+                _allowed_url(newurl) and urllib.parse.urlsplit(req.full_url).scheme == "http"):
+            raise CatalogError(f"redirect to {project_theme._got(newurl)} refused (https only)")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch(url: str) -> bytes:
+    """The body of url. A thread does the work, because neither a name lookup nor a list of
+    dead addresses obeys a socket timeout; the caller never waits longer than the limits."""
+    result: dict[str, Any] = {}
+    opened, done = threading.Event(), threading.Event()
+    deadline = time.monotonic() + READ_SECONDS
+
+    def work() -> None:
+        try:
+            opener = urllib.request.build_opener(_Redirects)
+            request = urllib.request.Request(url, headers={"User-Agent": "cc-guide-themepack"})
+            with opener.open(request, timeout=READ_SECONDS) as response:
+                opened.set()
+                chunks, size = [], 0
+                while chunk := response.read(65536):
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise CatalogError(f"larger than {MAX_BYTES // 1_000_000} MB")
+                    if time.monotonic() > deadline:
+                        raise CatalogError(f"not finished after {READ_SECONDS} s")
+                    chunks.append(chunk)
+            result["data"] = b"".join(chunks)
+        except Exception as err:    # noqa: BLE001 - handed to the caller below
+            result["error"] = err
+        finally:
+            opened.set()
+            done.set()
+
+    threading.Thread(target=work, daemon=True).start()
+    if not opened.wait(OPEN_SECONDS):
+        raise CatalogError(f"no answer within {OPEN_SECONDS} s")
+    if not done.wait(max(0.0, deadline - time.monotonic())):
+        raise CatalogError(f"not finished after {READ_SECONDS} s")
+    if (err := result.get("error")) is None:
+        return result["data"]
+    if isinstance(err, CatalogError):
+        raise err
+    if isinstance(err, urllib.error.HTTPError):
+        raise CatalogError(f"HTTP status {err.code}") from err
+    raise CatalogError(project_theme._got(getattr(err, "reason", None) or err or type(err).__name__)) from err
+
+
+@dataclass
+class IndexEntry:
+    manifest: Manifest
+    intent: dict
+    archive: str
+    files: dict[str, str]
+
+
+class Catalog:
+    """A catalog: a URL or a directory with index.json and one archive per pack."""
+
+    def __init__(self, location: str | None = None):
+        self.location = location or os.environ.get(CATALOG_ENV) or CATALOG_URL
+        self._entries: dict[str, IndexEntry] | None = None
+        self.ignored: list[str] = []            # entries of the index that cannot be used
+
+    def read(self, name: str) -> bytes:
+        if project_theme.SCHEME_RE.match(self.location):
+            url = f"{self.location.rstrip('/')}/{name}"
+            if not _allowed_url(url):
+                raise CatalogError(f"{project_theme._got(self.location)}: only https URLs and directories are supported")
+            return _fetch(url)
+        path = Path(self.location).expanduser() / name
+        try:
+            if path.stat().st_size > MAX_BYTES:
+                raise CatalogError(f"{path}: larger than {MAX_BYTES // 1_000_000} MB")
+            return path.read_bytes()
+        except OSError as err:
+            raise CatalogError(f"{path}: {err.strerror or err}") from err
+
+    def entries(self) -> dict[str, IndexEntry]:
+        """The usable packs of the index by name. Raises CatalogError."""
+        if self._entries is not None:
+            return self._entries
+        try:
+            data = json.loads(self.read(INDEX).decode("utf-8"))
+        except ValueError as err:
+            raise CatalogError(f"{INDEX} is not JSON") from err
+        schema = data.get("schema") if isinstance(data, dict) else None
+        if not project_theme._is_int(schema) or not isinstance(data.get("packs"), list):
+            raise CatalogError(f"{INDEX} is not a catalog index")
+        if schema != 1:
+            raise CatalogError(f"{INDEX} has schema {schema}, this plugin reads 1; update the plugin")
+        found: dict[str, IndexEntry] = {}
+        for raw in data["packs"]:
+            entry, problem = _index_entry(raw)
+            if entry is None:
+                self.ignored.append(problem)
+                continue
+            name, other = entry.manifest.name, found.get(entry.manifest.name)
+            if other is None or _version(entry.manifest.version) > _version(other.manifest.version):
+                found[name] = entry
+        self._entries = found
+        return found
+
+    def fetch(self, name: str, dest: Path) -> Pack:
+        """Unpack a pack of the catalog into dest/<name> and check it against the index."""
+        entry = self.entries().get(name)
+        if entry is None:
+            raise PackError(f"no pack {project_theme._got(name)} in the catalog")
+        files = _unpack(name, self.read(entry.archive), entry.files)
+        folder = Path(dest) / name
+        _write_files(files, folder)
+        problems, _ = check_pack(folder)
+        if problems:
+            raise PackError(_lines(problems))
+        pack = load_pack(folder)
+        if pack.manifest != entry.manifest:
+            raise PackError(f"pack {name}: {MANIFEST} differs from the catalog index")
+        return pack
+
+
+def _version(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in text.split("."))
+
+
+def _index_entry(raw: Any) -> tuple[IndexEntry | None, str]:
+    """One pack of an index, or why it is ignored."""
+    if not isinstance(raw, dict):
+        return None, "an entry that is not a mapping"
+    manifest, problems = parse_manifest(raw.get("manifest"), None)
+    if manifest is None:
+        return None, _lines(problems[:1])
+    if manifest.name in BUILTIN:
+        return None, f"{manifest.name}: the name is reserved for a built-in pack"
+    intent, problems = project_theme.parse_intent(raw.get("intent"), None)
+    if intent is None:
+        return None, f"{manifest.name}: {_lines(problems[:1])}"
+    files = raw.get("files")
+    if raw.get("archive") != f"{manifest.name}-{manifest.version}.zip" or not isinstance(files, dict) or not all(
+            isinstance(sha, str) and SHA256_RE.fullmatch(sha) for sha in files.values()):
+        return None, f"{manifest.name}: archive or checksums missing"
+    return IndexEntry(manifest, intent, raw["archive"], files), ""
+
+
+def _unpack(name: str, data: bytes, sums: dict[str, str]) -> dict[str, bytes]:
+    """The files of a pack archive. Refuses unsafe names, links, more than MAX_BYTES, and
+    every difference from the checksums of the index."""
+    def refuse(reason: str) -> PackError:
+        return PackError(f"pack {name} does not match the catalog index: {reason}")
+
+    files: dict[str, bytes] = {}
+    total = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for info in zf.infolist():
+                rel = info.filename
+                mode = info.external_attr >> 16
+                if (not project_theme.PATH_RE.fullmatch(rel) or rel.startswith("/") or rel.endswith("/")
+                        or ".." in PurePosixPath(rel).parts or PurePosixPath(rel).as_posix() != rel
+                        or (mode and not stat.S_ISREG(mode) and stat.S_IFMT(mode))):
+                    raise refuse(f"unsafe entry {project_theme._got(rel)}")
+                if rel in files or rel not in sums:
+                    raise refuse(f"unexpected file {rel}")
+                with zf.open(info) as source:
+                    content = source.read(MAX_BYTES - total + 1)
+                total += len(content)
+                if total > MAX_BYTES:
+                    raise refuse(f"larger than {MAX_BYTES // 1_000_000} MB unpacked")
+                if _sha(content) != sums[rel]:
+                    raise refuse(f"checksum of {rel}")
+                files[rel] = content
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError, ValueError) as err:
+        raise refuse(f"not a readable archive ({project_theme._got(err)})") from err
+    if missing := sorted(set(sums) - set(files)):
+        raise refuse(f"missing file {missing[0]}")
+    return files
+
+
+# --- listing (FR-023, FR-024) ------------------------------------------------------------------------
+
+
+@dataclass
+class Listed:
+    """One pack in a listing, as it would be adopted for the asked format."""
+    name: str
+    title: str
+    description: str
+    version: str
+    source: str                     # builtin or catalog
+    state: str                      # native, mapped, or drafted
+    gaps: list[Gap] = field(default_factory=list)
+    preview: str = ""               # an image file on this machine, when there is one
+
+
+@dataclass
+class Listing:
+    builtin: list[Listed]
+    declared: list[Listed]          # packs whose manifest names the format
+    other: list[Listed]             # packs that can be mapped or drafted for it
+    error: str = ""                 # why the catalog could not be read
+    ignored: list[str] = field(default_factory=list)
+
+
+def _state(manifest: Manifest, intent: dict | None, adapter: AdapterTheme) -> tuple[str, list[Gap]]:
+    """How a pack is adopted for an adapter: its own variant when it fits the contract, else
+    the mapping of its intent."""
+    backend = manifest.backends.get(adapter.format)
+    if backend and backend.variant == "native" and backend.contract == adapter.contract:
+        return "native", []
+    if intent is None:
+        raise PackError(f"{manifest.name}: no variant and no design intent for {adapter.format}")
+    gaps = project_theme.map_intent(intent, adapter)[1]
+    return ("drafted" if gaps else "mapped"), gaps
+
+
+def _listed(manifest: Manifest, intent: dict | None, adapter: AdapterTheme, source: str) -> Listed:
+    state, gaps = _state(manifest, intent, adapter)
+    return Listed(manifest.name, manifest.title, manifest.description, manifest.version, source, state, gaps)
+
+
+def list_packs(fmt: str, adapter: AdapterTheme, catalog: Catalog | None = None,
+               previews: Path | None = None) -> Listing:
+    """The packs for a format in the order of FR-023: the built-in ones, the ones that
+    declare the format (native, mapped, drafted), the others. A catalog that cannot be read
+    leaves error set. previews is a directory for the preview images of the declared packs."""
+    builtin = []
+    for name in BUILTIN:
+        pack = load_pack(THEMES_DIR / name)
+        try:
+            entry = _listed(pack.manifest, pack.intent, adapter, "builtin")
+        except PackError:
+            continue            # base for an adapter contract the plugin does not have
+        backend = pack.manifest.backends.get(fmt)
+        entry.preview = str(pack.path / backend.preview) if backend else ""
+        builtin.append(entry)
+    catalog = catalog or Catalog()
+    try:
+        entries = catalog.entries()
+    except CatalogError as err:
+        return Listing(builtin, [], [], str(err))
+    listing = Listing(builtin, [], [], ignored=catalog.ignored)
+    for name in sorted(entries):
+        found = entries[name]
+        listed = _listed(found.manifest, found.intent, adapter, "catalog")
+        if fmt not in found.manifest.backends:
+            listing.other.append(listed)
+            continue
+        listing.declared.append(listed)
+        if previews is not None:
+            rel = found.manifest.backends[fmt].preview
+            try:
+                image = _unpack(name, catalog.read(found.archive), found.files)[rel]
+            except (PackError, KeyError):
+                continue                        # adoption reports it when the pack is chosen
+            target = Path(previews) / f"{name}{PurePosixPath(rel).suffix}"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(image)
+            listed.preview = str(target)
+    listing.declared.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
+    listing.other.sort(key=lambda p: (VARIANTS.index(p.state), p.name))
+    return listing
+
+
+# --- staging an adoption (FR-025, FR-026, research R14) --------------------------------------------------
+
+STAGE_FILE = "stage.json"
+TEXT_SUFFIXES = (*project_theme.SHEETS, *project_theme.LICENSES, *project_theme.DATA, ".svg")
+ORIGIN_KEYS = ("pack", "version", "source", "variant")
+
+
+@dataclass
+class Stage:
+    """A proposed project theme in <dir>/theme/, not yet in the guide (stage.json)."""
+    dir: Path
+    root: Path
+    pack: str | None                # None: only the branding settings move (migrate)
+    version: str = ""
+    source: str = ""                # catalog or builtin
+    variant: str = ""               # native, mapped, or drafted
+    gaps: list[Gap] = field(default_factory=list)           # options still unset
+    fillable: list[str] = field(default_factory=list)       # options `fill` may set
+    files: dict[str, str] = field(default_factory=dict)     # checksums of the pack's variant
+    guide_state: str = ""
+    branding_removed: list[str] = field(default_factory=list)
+
+    @property
+    def theme_dir(self) -> Path:
+        return self.dir / project_theme.THEME_DIR
+
+    def save(self) -> None:
+        data = {"root": str(self.root), "pack": self.pack, "version": self.version, "source": self.source,
+                "variant": self.variant, "gaps": [[g.option, g.reason] for g in self.gaps], "fillable": self.fillable,
+                "files": self.files, "guide_state": self.guide_state, "branding_removed": self.branding_removed}
+        (self.dir / STAGE_FILE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def load_stage(stage_dir: Path) -> Stage:
+    path = Path(stage_dir) / STAGE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["gaps"] = [Gap(*gap) for gap in data["gaps"]]
+        return Stage(**{**data, "dir": Path(stage_dir).resolve(), "root": Path(data["root"])})
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        raise PackError(f"{path}: not a staged theme ({project_theme._got(err)})") from err
+
+
+def _guide_file(root: Path) -> tuple[str, dict]:
+    """guide.yaml as text (line ends kept) and as data."""
+    path = Path(root) / "guide.yaml"
+    try:
+        text = path.read_bytes().decode("utf-8")
+        data = yaml.safe_load(text)
+    except (OSError, ValueError, yaml.YAMLError) as err:
+        raise PackError(f"{path}: cannot be read ({project_theme._got(err)})") from err
+    if not isinstance(data, dict):
+        raise PackError(f"{path}: not a guide configuration")
+    return text, data
+
+
+def _guide_adapter(root: Path) -> AdapterTheme:
+    """The theme contract of the guide's own toolkit."""
+    path = Path(root) / "tools" / "guide" / "adapter.yaml"
+    adapter = project_theme.load_adapter_theme(path) if path.is_file() else None
+    if adapter is None:
+        raise PackError(f"{path}: the guide's toolkit has no project themes; refresh the toolkit "
+                        "(scaffold-project.sh --toolkit-only) first")
+    return adapter
+
+
+def _theme_files(base: Path) -> dict[str, bytes]:
+    """Every file of a theme directory ({} without one). A linked one is refused, so that
+    nothing is ever read or written through a link."""
+    if base.is_symlink() or (base.is_dir() and project_theme._walk(base)[1]):
+        raise PackError(f"{base}: {project_theme.LINKS_MSG}")
+    return {rel: (base / rel).read_bytes() for rel in project_theme._walk(base)[0]} if base.is_dir() else {}
+
+
+def _block_span(lines: list[str], key: str) -> tuple[int, int] | None:
+    """The lines of a top-level block of guide.yaml: its key line up to the last indented
+    line before the next key (blank and comment lines after it belong to what follows)."""
+    start = next((i for i, line in enumerate(lines) if re.match(rf"""(["']?){key}\1\s*:""", line)), None)
+    if start is None:
+        return None
+    end = start + 1
+    for i in range(start + 1, len(lines)):
+        if lines[i][:1] in (" ", "\t") and lines[i].strip():
+            end = i + 1
+        elif lines[i].strip() and not lines[i].startswith("#"):
+            break
+    return start, end
+
+
+def _guide_state(root: Path) -> str:
+    """A checksum over what an adoption replaces: theme/ and the theme and branding blocks."""
+    lines = _guide_file(root)[0].splitlines()
+    parts = [f"{rel} {_sha(data)}" for rel, data in sorted(_theme_files(Path(root) / "theme").items())]
+    for key in ("theme", "branding"):
+        span = _block_span(lines, key)
+        parts += [key, *(lines[slice(*span)] if span else [])]
+    return _sha("\n".join(parts).encode())
+
+
+def _open_stage(root: Path, out: Path) -> tuple[Path, Path]:
+    """Resolved guide root and an empty stage directory outside the guide."""
+    root, out = Path(root).resolve(), Path(out).resolve()
+    if not (root / "guide.yaml").is_file():
+        raise PackError(f"{root}: no guide project (guide.yaml not found)")
+    if out == root or root in out.parents or out in root.parents:
+        raise PackError(f"{out}: the stage must be outside the guide project")
+    if out.is_dir() and any(out.iterdir()):
+        if not (out / STAGE_FILE).is_file():
+            raise PackError(f"{out}: not empty and not a stage")
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+    return root, out
+
+
+def _merged_problems(root: Path, files: dict[str, bytes], guide_text: str) -> Pairs:
+    """The problems the guide's validation would report for these theme files. The missing
+    gfm hook is left out: evolve adds it in a step of its own."""
+    with tempfile.TemporaryDirectory(prefix="guide-theme-") as tmp:
+        copy = Path(tmp)
+        (copy / "guide.yaml").write_bytes(guide_text.encode("utf-8"))
+        (copy / "tools" / "guide").mkdir(parents=True)
+        shutil.copyfile(Path(root) / "tools" / "guide" / "adapter.yaml", copy / "tools" / "guide" / "adapter.yaml")
+        (copy / project_theme.HOOK_FILE).parent.mkdir()
+        (copy / project_theme.HOOK_FILE).write_text("theme.py apply-gfm\n")
+        _write_files(files, copy / project_theme.THEME_DIR)
+        return project_theme.check_guide(copy)[0]
+
+
+def _branding_conflict(root: Path) -> None:
+    branding = _guide_file(root)[1].get("branding")
+    for key in ("theme", "color"):
+        if isinstance(branding, dict) and branding.get(key) is not None:
+            raise PackError(f"guide.yaml:branding.{key}: colors and fonts would come from two places; "
+                            "run `themepack.py migrate` first")
+
+
+def stage(root: Path, name: str, out: Path, native: bool = True, catalog: Catalog | None = None) -> Stage:
+    """Write the project theme a pack gives this guide into out, and nothing into the guide.
+
+    The pack's own variant is used when it has one for the guide's adapter contract. For
+    another contract PackError has the code 3, and native=False takes the mapping of the
+    design intent instead; options the mapping cannot set are the stage's gaps.
+    """
+    root = Path(root).resolve()
+    adapter = _guide_adapter(root)
+    _branding_conflict(root)
+    with tempfile.TemporaryDirectory(prefix="guide-pack-") as tmp:
+        if name in BUILTIN:
+            pack, source = load_pack(THEMES_DIR / name), "builtin"
+        else:
+            pack, source = (catalog or Catalog()).fetch(name, Path(tmp)), "catalog"
+        backend, gaps = pack.manifest.backends.get(adapter.format), []
+        if backend and backend.variant == "native" and backend.contract != adapter.contract and native:
+            raise PackError(f"the {adapter.format} variant of {name} is made for theme contract {backend.contract}, the "
+                            f"guide's toolkit has {adapter.contract}; use --no-native for a variant made from the design "
+                            "intent", code=3)
+        if backend and backend.variant == "native" and backend.contract == adapter.contract:
+            files, variant = _native_files(pack, adapter.format), "native"
+        else:
+            files, gaps = _mapped_files(pack, adapter)
+            variant = "drafted" if gaps else "mapped"
+    if problems := _merged_problems(root, files, _guide_file(root)[0]):
+        raise PackError(_lines(problems))
+    root, out = _open_stage(root, out)
+    staged = Stage(out, root, pack.manifest.name, pack.manifest.version, source, variant, gaps,
+                   [gap.option for gap in gaps], {rel: _sha(data) for rel, data in sorted(files.items())},
+                   _guide_state(root))
+    _write_files(files, staged.theme_dir)
+    staged.save()
+    return staged
+
+
+# --- showing it ---------------------------------------------------------------------------------------
+
+
+@dataclass
+class Change:
+    path: str
+    kind: str                       # added, changed, or removed
+    author_changed: bool            # differs from what was adopted: the author decides
+    text: str
+
+
+def _origin(root: Path) -> dict | None:
+    """The `theme` block of guide.yaml (None without one)."""
+    block = _guide_file(root)[1].get("theme")
+    return block if isinstance(block, dict) else None
+
+
+def _author_changed(rel: str, current: dict[str, bytes], origin: dict | None) -> bool:
+    """data-model.md, Origin: the checksum differs from the recorded one, the file is gone,
+    or it has no record (every file of a hand-written theme)."""
+    recorded = (origin or {}).get("files") or {}
+    if rel in current:
+        return recorded.get(rel) != _sha(current[rel])
+    return rel in recorded
+
+
+def _values(data: bytes | None) -> dict[str, str]:
+    """The settings of a theme.yaml as key path to value, for a readable comparison."""
+    try:
+        parsed = yaml.safe_load(data.decode("utf-8")) if data else {}
+    except (ValueError, yaml.YAMLError):
+        return {}
+    out: dict[str, str] = {}
+
+    def walk(value: Any, key: str) -> None:
+        if isinstance(value, dict) and set(value) != {"color", "width"}:
+            for name, item in value.items():
+                walk(item, f"{key}.{name}" if key else str(name))
+        elif isinstance(value, dict):
+            out[key] = f"{value['color']}, {value['width']} px"
+        elif key.endswith(".files") and isinstance(value, list):
+            out[key] = ", ".join(str(f.get("file") if isinstance(f, dict) else f) for f in value)
+        else:
+            out[key] = str(value)
+    walk(parsed, "")
+    return out
+
+
+def _change_text(rel: str, old: bytes | None, new: bytes | None) -> str:
+    suffix = PurePosixPath(rel).suffix.lower()
+    if suffix not in TEXT_SUFFIXES or (suffix in project_theme.LICENSES and None in (old, new)):
+        return f"{len(old or b'')} bytes, then {len(new or b'')} bytes"
+    lines = []
+    if rel == "theme.yaml":
+        before, after = _values(old), _values(new)
+        lines += [f"{key}: {before.get(key, 'not set')} -> {after.get(key, 'not set')}"
+                  for key in [*after, *(k for k in before if k not in after)] if before.get(key) != after.get(key)]
+        return "\n".join(lines) or "layout and comments only"
+    text = [(data or b"").decode("utf-8", errors="replace").splitlines() for data in (old, new)]
+    return "\n".join(difflib.unified_diff(*text, f"current {rel}", f"proposed {rel}", lineterm="", n=2))
+
+
+def _staged_changes(staged: Stage) -> list[Change]:
+    current, proposed = _theme_files(staged.root / "theme"), _theme_files(staged.theme_dir)
+    origin = _origin(staged.root)
+    out = []
+    for rel in sorted({*current, *proposed}):
+        old, new = current.get(rel), proposed.get(rel)
+        if old == new:
+            continue
+        kind = "added" if old is None else "removed" if new is None else "changed"
+        out.append(Change(rel, kind, _author_changed(rel, current, origin), _change_text(rel, old, new)))
+    return out
+
+
+def diff(stage_dir: Path) -> list[Change]:
+    """What applying the stage would change in the guide's theme/, file by file."""
+    return _staged_changes(load_stage(stage_dir))
+
+
+# --- applying it (FR-025, FR-030) ------------------------------------------------------------------------
+
+
+def _theme_block(staged: Stage, newline: str) -> str:
+    lines = ["theme:                           # written by adoption; do not edit"]
+    lines += [f"  {key}: {getattr(staged, key)}" for key in ORIGIN_KEYS]
+    lines += ["  files:                         # as adopted, not as changed later"]
+    lines += [f"    {rel if rel[0].isalpha() else json.dumps(rel)}: {sha}" for rel, sha in sorted(staged.files.items())]
+    return newline.join(lines) + newline
+
+
+def _edit_guide(staged: Stage) -> str:
+    """guide.yaml with the new origin and without the migrated branding settings; edited as
+    text, so comments stay, and compared as data, so nothing else changes."""
+    text, data = _guide_file(staged.root)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    want = {key: value for key, value in data.items() if key != "theme"} if staged.pack else dict(data)
+    if staged.branding_removed:
+        want["branding"] = {k: v for k, v in data["branding"].items() if k not in staged.branding_removed}
+        start, end = _block_span(lines, "branding")
+        body = lines[start + 1:end]
+        indent = next((line[:len(line) - len(line.lstrip())] for line in body
+                       if line.strip() and not line.lstrip().startswith("#")), "")
+        drop = re.compile(rf"""{re.escape(indent)}(["']?)({'|'.join(staged.branding_removed)})\1\s*:""")
+        lines[start + 1:end] = [line for line in body if not (indent and drop.match(line))]
+    if staged.pack:
+        block = _theme_block(staged, newline)
+        want["theme"] = yaml.safe_load(block)["theme"]
+        span = _block_span(lines, "theme")
+        if span:
+            lines[slice(*span)] = [block]
+        else:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += newline
+            lines += [newline, block]
+    result = "".join(lines)
+    try:
+        same = yaml.safe_load(result) == want
+    except yaml.YAMLError:
+        same = False
+    if not same:
+        raise PackError("guide.yaml: cannot be edited as text without changing something else; write its blocks "
+                        "in the plain indented form of the template")
+    return result
+
+
+def apply(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozenset()) -> None:
+    """Write a staged theme into the guide: theme/ and the `theme` block of guide.yaml.
+
+    A file the author changed since the last adoption needs a decision: keep leaves it, take
+    replaces it with the pack's. Raises PackError, and changes nothing, when a decision is
+    missing, when the guide changed since the stage was made, or when the merged theme does
+    not pass validation.
+    """
+    staged = load_stage(stage_dir)
+    root, keep, take = staged.root, set(keep), set(take)
+    if _guide_state(root) != staged.guide_state:
+        raise PackError("the guide's theme changed since the stage was made; stage the pack again")
+    asked = {change.path for change in _staged_changes(staged) if change.author_changed}
+    if both := sorted(keep & take):
+        raise PackError(f"{both[0]}: --keep and --take exclude each other")
+    if unknown := sorted((keep | take) - asked):
+        raise PackError("\n".join(f"{rel}: not a file you changed; no choice needed" for rel in unknown))
+    if undecided := sorted(asked - keep - take):
+        raise PackError("\n".join(f"{rel}: changed since it was adopted; choose --keep {rel} or --take {rel}"
+                                  for rel in undecided))
+    current, merged = _theme_files(root / "theme"), _theme_files(staged.theme_dir)
+    for rel in keep:
+        merged.pop(rel, None)
+        if rel in current:
+            merged[rel] = current[rel]
+    text = _edit_guide(staged)
+    if problems := _merged_problems(root, merged, text):
+        raise PackError(_lines(problems))
+    _replace(root, merged, text)
+
+
+def _replace(root: Path, files: dict[str, bytes], guide_text: str) -> None:
+    """Swap theme/ and guide.yaml. Everything is written next to its place first and renamed
+    then; a failure puts the old theme back."""
+    target, guide = root / project_theme.THEME_DIR, root / "guide.yaml"
+    fresh, old = root / f".theme.new-{os.getpid()}", root / f".theme.old-{os.getpid()}"
+    guide_tmp = root / f".guide.yaml.new-{os.getpid()}"
+    moved = placed = False
+    try:
+        shutil.rmtree(fresh, ignore_errors=True)
+        _write_files(files, fresh)
+        guide_tmp.write_bytes(guide_text.encode("utf-8"))
+        shutil.copymode(guide, guide_tmp)
+        if target.exists():
+            target.rename(old)
+            moved = True
+        fresh.rename(target)
+        placed = True
+        os.replace(guide_tmp, guide)
+    except BaseException:
+        if placed:
+            shutil.rmtree(target, ignore_errors=True)
+        if moved:
+            old.rename(target)
+        raise
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
+        guide_tmp.unlink(missing_ok=True)
+    shutil.rmtree(old, ignore_errors=True)
+
+
+# --- drafting (FR-028) ---------------------------------------------------------------------------------
+
+
+def fill(stage_dir: Path, values: dict[str, str]) -> Stage:
+    """Set options the mapping left open in a staged theme. Only those options can be set,
+    and again as long as the stage is not applied. A header text color or accent also goes
+    to the PDF, where the mapping had to leave the unreadable one out or would keep it."""
+    staged = load_stage(stage_dir)
+    if refused := sorted(set(values) - set(staged.fillable)):
+        raise PackError("\n".join(f"{name}: not an option the mapping left open"
+                                  + (f" (open: {', '.join(staged.fillable)})" if staged.fillable else "")
+                                  for name in refused))
+    adapter = _guide_adapter(staged.root)
+    path = staged.theme_dir / "theme.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for name, value in values.items():
+        key, _, option = name.rpartition(".")
+        is_rule = adapter.colors[option].type == "rule"
+        data.setdefault(key or "colors", {})[option] = yaml.safe_load(value) if is_rule else value
+    parsed, problems = project_theme.parse(data, adapter, staged.theme_dir)
+    if parsed is None:
+        raise PackError(_lines(problems))
+    if "header_text" in values:
+        parsed.pdf["band_text"] = parsed.colors["header_text"]
+    if "accent" in values:
+        parsed.pdf.pop("accent", None)
+        if project_theme.contrast(parsed.colors["accent"], "#ffffff") >= project_theme.MIN_CONTRAST:
+            parsed.pdf["accent"] = parsed.colors["accent"]
+    text = project_theme.dump(parsed)
+    path.write_text(text, encoding="utf-8")
+    staged.gaps = [gap for gap in staged.gaps if gap.option not in values]
+    staged.files["theme.yaml"] = _sha(text.encode())        # the draft is what gets adopted
+    staged.save()
+    return staged
+
+
+def stage_warnings(staged: Stage) -> list[str]:
+    """Contrast warnings of a staged theme."""
+    adapter = _guide_adapter(staged.root)
+    parsed, _ = project_theme._load(staged.dir, adapter)
+    return [f"{loc}: warning: {msg}" for loc, msg in project_theme._warnings(staged.root, parsed, adapter)
+            if loc.startswith(project_theme.THEME_FILE)] if parsed else []
+
+
+# --- status and migration (FR-016, FR-030) -------------------------------------------------------------------
+
+
+@dataclass
+class Status:
+    state: str                      # none, hand-written, current, update, or unknown
+    name: str = ""
+    old: str = ""
+    new: str = ""
+    reason: str = ""
+
+    def __str__(self) -> str:
+        return " ".join(part for part in (self.state, self.name, self.old, self.new, self.reason) if part)
+
+
+def status(root: Path, catalog: Catalog | None = None) -> Status:
+    """Where the guide's theme comes from and whether its pack has a newer version. The
+    version of a built-in pack is the installed plugin's."""
+    if not project_theme.exists(root):
+        return Status("none")
+    origin = _origin(root)
+    if origin is None:
+        return Status("hand-written")
+    name, old = str(origin.get("pack")), str(origin.get("version"))
+    try:
+        if origin.get("source") == "builtin":
+            if name not in BUILTIN:
+                return Status("unknown", name, reason="not a built-in pack of this plugin")
+            new = load_pack(THEMES_DIR / name).manifest.version
+        else:
+            entry = (catalog or Catalog()).entries().get(name)
+            if entry is None:
+                return Status("unknown", name, reason="no longer in the catalog")
+            new = entry.manifest.version
+    except CatalogError as err:
+        return Status("unknown", name, reason=f"catalog unreachable: {err}")
+    if VERSION_RE.fullmatch(old) and _version(new) > _version(old):
+        return Status("update", name, old, new)
+    return Status("current")
+
+
+def migrate(root: Path, out: Path) -> Stage:
+    """Stage the project theme that equals the guide's `branding.theme` and `branding.color`:
+    the built-in pack of that look plus the accent, and the removal of the two settings.
+
+    The recorded checksums are the pack's own, so the accent counts as the author's change
+    and a later update of the pack asks before it touches it. A guide that already has a
+    project theme keeps it, and only the two settings go.
+    """
+    root = Path(root).resolve()
+    adapter = _guide_adapter(root)
+    branding = _guide_file(root)[1].get("branding")
+    removed = [key for key in ("theme", "color") if isinstance(branding, dict) and key in branding]
+    if not removed:
+        raise PackError("guide.yaml has no branding.theme or branding.color; nothing to migrate")
+    if project_theme.exists(root):
+        files, origin = _theme_files(root / "theme"), (None, "", "", "")
+        sums: dict[str, str] = {}
+    else:
+        name = "neutral" if branding.get("theme") == "neutral" else "base"
+        pack = load_pack(THEMES_DIR / name)
+        files, origin = _native_files(pack, adapter.format), (name, pack.manifest.version, "builtin", "native")
+        sums = {rel: _sha(data) for rel, data in sorted(files.items())}
+        color = branding.get("color")
+        if color is not None:
+            if not isinstance(color, str) or not project_theme.COLOR_RE.fullmatch(color):
+                raise PackError(f"guide.yaml:branding.color: must be a #rrggbb color (got {project_theme._got(color)})")
+            parsed, _ = _theme_problems(files, adapter)
+            parsed.colors.update(accent=color.lower(), accent_hover=project_theme.shade(color, 0.75))
+            files["theme.yaml"] = project_theme.dump(parsed).encode()
+    root, out = _open_stage(root, out)
+    staged = Stage(out, root, *origin, files=sums, guide_state=_guide_state(root), branding_removed=removed)
+    if problems := _merged_problems(root, files, _edit_guide(staged)):
+        raise PackError(_lines(problems))
+    _write_files(files, staged.theme_dir)
+    staged.save()
+    return staged
+
+
+# --- CLI -----------------------------------------------------------------------------------------------
+
+
+def _print_listing(listing: Listing, fmt: str) -> None:
+    groups = (("Built-in packs", listing.builtin), (f"Packs for {fmt}", listing.declared),
+              (f"Other packs (their authors do not name {fmt})", listing.other))
+    for title, packs in groups:
+        if packs:
+            print(f"{title}:")
+        for pack in packs:
+            print(f"  {pack.name} {pack.version} [{pack.state}] {pack.title}: {pack.description}")
+            if pack.preview:
+                print(f"    preview: {pack.preview}")
+
+
+def _print_stage(staged: Stage) -> None:
+    what = f"{staged.pack} {staged.version} ({staged.source}, {staged.variant})" if staged.pack else "the current theme"
+    print(f"staged {what} in {staged.dir}")
+    for gap in staged.gaps:
+        print(f"gap {gap.option}: {gap.reason}")
+    if staged.branding_removed:
+        print("removes from guide.yaml: " + ", ".join(f"branding.{key}" for key in staged.branding_removed))
+    for line in stage_warnings(staged):
+        print(line)
+
+
+def _pairs(items: list[str]) -> dict[str, str]:
+    out = {}
+    for item in items:
+        name, sep, value = item.partition("=")
+        if not sep or not name:
+            raise PackError(f"{item}: use OPTION=VALUE", code=2)
+        out[name] = value
+    return out
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Theme packs for guide projects")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list", help="the packs for a format")
+    p.add_argument("--format", required=True, choices=FORMATS)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--previews", type=Path, help="write the preview images of the packs for the format here")
+    p = sub.add_parser("stage", help="write the theme a pack gives the guide into a directory outside it")
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--pack", required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--no-native", action="store_true", help="skip a native variant made for another contract")
+    p = sub.add_parser("fill", help="set options the mapping left open")
+    p.add_argument("--stage", type=Path, required=True)
+    p.add_argument("values", nargs="+", metavar="OPTION=VALUE")
+    p = sub.add_parser("diff", help="what applying a stage would change")
+    p.add_argument("--stage", type=Path, required=True)
+    p = sub.add_parser("apply", help="write a staged theme into the guide")
+    p.add_argument("--stage", type=Path, required=True)
+    p.add_argument("--keep", action="append", default=[], metavar="PATH", help="leave a file you changed as it is")
+    p.add_argument("--take", action="append", default=[], metavar="PATH", help="replace a file you changed")
+    p = sub.add_parser("status", help="the origin of the guide's theme and a newer version of its pack")
+    p.add_argument("--root", type=Path, required=True)
+    p = sub.add_parser("migrate", help="stage a theme that replaces branding.theme and branding.color")
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("check", help="check a pack")
+    p.add_argument("dir", type=Path)
+    p = sub.add_parser("index", help="check all packs below a directory and write the catalog")
+    p.add_argument("dir", type=Path)
+    p.add_argument("--out", type=Path, required=True)
+    return parser
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.cmd == "list":
+        listing = list_packs(args.format, adapter_theme(args.format), previews=args.previews)
+        if args.json:
+            print(json.dumps(asdict(listing), indent=2, ensure_ascii=False))
+        else:
+            _print_listing(listing, args.format)
+        if listing.error:
+            print(f"catalog unreachable: {listing.error}", file=sys.stderr)
+        for line in listing.ignored:
+            print(f"catalog entry ignored: {line}", file=sys.stderr)
+    elif args.cmd == "stage":
+        _print_stage(stage(args.root, args.pack, args.out, native=not args.no_native))
+    elif args.cmd == "fill":
+        _print_stage(fill(args.stage, _pairs(args.values)))
+    elif args.cmd == "diff":
+        changes = diff(args.stage)
+        for change in changes:
+            print(f"{change.kind} {change.path}" + (" (you changed it since it was adopted)" if change.author_changed
+                                                    else ""))
+            print("".join(f"    {line}\n" for line in change.text.splitlines()), end="")
+        if not changes:
+            print("no file of theme/ changes")
+    elif args.cmd == "apply":
+        apply(args.stage, set(args.keep), set(args.take))
+        print(f"applied to {load_stage(args.stage).root}")
+    elif args.cmd == "status":
+        print(status(args.root))
+    elif args.cmd == "migrate":
+        _print_stage(migrate(args.root, args.out))
+    elif args.cmd == "check":
+        problems, states = check_pack(args.dir)
+        if problems:
+            raise PackError(_lines(problems))
+        for fmt, state in states.items():
+            print(f"{fmt}: {state}")
+    elif args.cmd == "index":
+        build_index(args.dir, args.out)
+        print(f"wrote {args.out / INDEX}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(_parser().parse_args(argv))
+    except PackError as err:
+        print(err, file=sys.stderr)
+        return err.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

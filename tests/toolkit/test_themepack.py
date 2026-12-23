@@ -1,0 +1,583 @@
+"""guide/toolkit/themepack.py: packs, catalog, adoption, updates, migration (specs/010-theme-packs)."""
+import contextlib
+import http.server
+import json
+import shutil
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+import guidecfg
+import theme
+import themepack
+
+REPO = Path(__file__).resolve().parents[2]
+PACKS = REPO / "tests" / "fixtures" / "themes" / "packs"
+NAMES = ("antora-only", "both", "low-contrast", "mkdocs-only")
+
+
+@pytest.fixture
+def packs(tmp_path) -> Path:
+    """An editable copy of the fixture packs."""
+    return Path(shutil.copytree(PACKS, tmp_path / "packs"))
+
+
+def edit(path: Path, change) -> None:
+    data = yaml.safe_load(path.read_text())
+    change(data)
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
+# --- load_pack and the index (T019, contracts/pack-format.md) ------------------------------------
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_load_fixture_packs(name):
+    pack = themepack.load_pack(PACKS / name)
+    assert pack.manifest.name == name and set(pack.intent["colors"]) == set(theme.INTENT_ROLES)
+
+
+def lines_of(path: Path) -> list[str]:
+    with pytest.raises(themepack.PackError) as err:
+        themepack.load_pack(path)
+    assert err.value.code == 1
+    return str(err.value).splitlines()
+
+
+@pytest.mark.parametrize("change,line", [
+    (lambda d: d.update(schema=2), "pack.yaml:schema: unsupported schema version 2 (expected 1)"),
+    (lambda d: d.update(name="Both"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and - (got Both)"),
+    (lambda d: d.update(name="x"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and - (got x)"),
+    (lambda d: d.update(name="other"), "pack.yaml:name: must equal the directory name both (got other)"),
+    (lambda d: d.pop("title"), "pack.yaml:title: must be one non-empty line of text"),
+    (lambda d: d.update(description="a\nb"), "pack.yaml:description: must be one non-empty line of text"),
+    (lambda d: d.update(description="x" * 121), "pack.yaml:description: must have at most 120 characters (got 121)"),
+    (lambda d: d.update(version="1.2"), "pack.yaml:version: must be MAJOR.MINOR.PATCH (got 1.2)"),
+    (lambda d: d.update(version=1.2), "pack.yaml:version: must be MAJOR.MINOR.PATCH (got 1.2)"),
+    (lambda d: d.pop("author"), "pack.yaml:author: must be one non-empty line of text"),
+    (lambda d: d.pop("license"), "pack.yaml:license: must be one non-empty line of text"),
+    (lambda d: d.update(backends={}), "pack.yaml:backends: must name at least one backend"),
+    (lambda d: d["backends"]["antora"].update(variant="own"),
+     "pack.yaml:backends.antora.variant: must be native, mapped, or drafted (got own)"),
+    (lambda d: d["backends"]["antora"].update(contract="1"),
+     "pack.yaml:backends.antora.contract: must be a contract number (got 1)"),
+    (lambda d: d["backends"]["antora"].pop("preview"), "pack.yaml:backends.antora.preview: required"),
+    (lambda d: d["backends"]["antora"].update(preview="previews/none.png"),
+     "pack.yaml:backends.antora.preview: file not found: previews/none.png"),
+    (lambda d: d.update(hooks="x"), "pack.yaml:hooks: unknown key"),
+])
+def test_manifest_rules(change, line, packs):
+    edit(packs / "both" / "pack.yaml", change)
+    assert lines_of(packs / "both") == [line]
+
+
+def test_intent_rules(packs):
+    edit(packs / "both" / "intent.yaml", lambda d: (d["colors"].pop("text"), d["fonts"].pop("code")))
+    assert lines_of(packs / "both") == ["intent.yaml:colors.text: required", "intent.yaml:fonts.code: required"]
+    (packs / "both" / "intent.yaml").unlink()
+    assert lines_of(packs / "both") == ["intent.yaml: missing"]
+
+
+def test_missing_manifest(tmp_path):
+    assert lines_of(tmp_path) == ["pack.yaml: missing"]
+
+
+def test_index_is_reproducible(tmp_path):
+    for out in ("a", "b"):
+        themepack.build_index(PACKS, tmp_path / out)
+    files = sorted(p.name for p in (tmp_path / "a").iterdir())
+    assert files == ["antora-only-1.0.0.zip", "both-1.2.0.zip", "index.json", "low-contrast-1.0.0.zip",
+                     "mkdocs-only-1.0.0.zip"]
+    assert all((tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes() for f in files)
+    index = json.loads((tmp_path / "a" / "index.json").read_text())
+    entry = next(p for p in index["packs"] if p["manifest"]["name"] == "both")
+    assert index["schema"] == 1 and entry["archive"] == "both-1.2.0.zip"
+    assert entry["intent"] == yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
+    assert entry["files"]["fonts/Karla-VF.woff2"] == themepack._sha((PACKS / "both/fonts/Karla-VF.woff2").read_bytes())
+    assert "variants/antora/theme.yaml" in entry["files"]
+
+
+@pytest.mark.parametrize("name", themepack.BUILTIN)
+def test_index_refuses_reserved_names(name, packs, tmp_path):
+    (packs / "both").rename(packs / name)
+    edit(packs / name / "pack.yaml", lambda d: d.update(name=name))
+    with pytest.raises(themepack.PackError, match=f"{name}: the name is reserved"):
+        themepack.build_index(packs, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_index_refuses_a_broken_pack(packs, tmp_path):
+    (packs / "both" / "hook.sh").write_text("")
+    with pytest.raises(themepack.PackError, match="both/hook.sh: file type not allowed in a theme"):
+        themepack.build_index(packs, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+# --- built-in packs (T020, FR-014) ---------------------------------------------------------------
+
+BUILTIN = REPO / "guide" / "themes"
+FORMATS = ("antora", "mkdocs", "gfm")
+
+
+@pytest.mark.parametrize("name", themepack.BUILTIN)
+def test_builtin_packs_pass_the_check(name):
+    pack = themepack.load_pack(BUILTIN / name)
+    assert set(pack.manifest.backends) == set(FORMATS)
+    problems, states = themepack.check_pack(BUILTIN / name)
+    assert problems == []
+    assert states == ({fmt: "native" for fmt in FORMATS} if name == "base"
+                      else {"antora": "native", "mkdocs": "mapped", "gfm": "mapped"})
+
+
+def test_neutral_fonts_equal_the_adapter_copies():
+    own, adapter = BUILTIN / "neutral" / "fonts", REPO / "guide" / "adapters" / "antora" / "branding" / "fonts"
+    names = sorted(p.name for p in own.iterdir())
+    assert len(names) == 7 and names == sorted(p.name for p in adapter.iterdir() if p.suffix in (".woff2", ".txt"))
+    assert all((own / name).read_bytes() == (adapter / name).read_bytes() for name in names)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_base_sets_nothing(fmt):
+    pack = themepack.load_pack(BUILTIN / "base")
+    files = themepack._native_files(pack, fmt)
+    parsed, problems = themepack._theme_problems(files, themepack.adapter_theme(fmt))
+    assert pack.intent is None and list(files) == ["theme.yaml"] and problems == [] and parsed.empty
+
+
+def test_neutral_variant_sets_only_the_rule_and_the_fonts():
+    files = themepack._native_files(themepack.load_pack(BUILTIN / "neutral"), "antora")
+    parsed, _ = themepack._theme_problems(files, themepack.adapter_theme("antora"))
+    assert parsed.colors == {"header_rule": theme.Rule("#ee0000", 3)}
+    assert {role: font.family for role, font in parsed.fonts.items()} == {
+        "heading": "Red Hat Display", "body": "Red Hat Text", "code": "Red Hat Mono"}
+    assert set(parsed.pdf) == {"band_rule", "heading_font", "body_font", "code_font"}
+    assert len(files) == 8
+
+
+@pytest.mark.parametrize("fmt", ["mkdocs", "gfm"])
+def test_neutral_maps_without_gaps(fmt):
+    files, gaps = themepack._mapped_files(themepack.load_pack(BUILTIN / "neutral"), themepack.adapter_theme(fmt))
+    assert gaps == [] and themepack._theme_problems(files, themepack.adapter_theme(fmt))[1] == []
+
+
+# --- the catalog and the listing (T021, FR-021, FR-023, FR-024) ---------------------------------------
+
+
+@pytest.fixture
+def catalog(tmp_path) -> Path:
+    """A catalog directory built from the fixture packs."""
+    out = tmp_path / "catalog"
+    themepack.build_index(PACKS, out)
+    return out
+
+
+def listing(fmt: str, location) -> themepack.Listing:
+    return themepack.list_packs(fmt, themepack.adapter_theme(fmt), themepack.Catalog(str(location)))
+
+
+def names(entries) -> list[tuple[str, str]]:
+    return [(e.name, e.state) for e in entries]
+
+
+@contextlib.contextmanager
+def serve(handler):
+    """A local HTTP server; handler(path) returns (status, headers, body)."""
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):   # noqa: N802
+            status, headers, body = handler(self.path)
+            self.send_response(status)
+            for key, value in {"Content-Length": str(len(body)), **headers}.items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def files_in(directory: Path):
+    def handler(path):
+        file = directory / path.lstrip("/")
+        return (200, {}, file.read_bytes()) if file.is_file() else (404, {}, b"")
+    return handler
+
+
+def test_order_for_mkdocs(catalog):
+    found = listing("mkdocs", catalog)
+    assert names(found.builtin) == [("base", "native"), ("neutral", "mapped")]
+    assert names(found.declared) == [("mkdocs-only", "native"), ("both", "mapped")]
+    assert names(found.other) == [("antora-only", "mapped"), ("low-contrast", "drafted")]
+    assert found.error == "" and found.other[1].gaps[0].option == "accent"
+    assert all(Path(e.preview).is_file() for e in found.builtin)
+
+
+def test_a_native_variant_for_another_contract_is_listed_as_mapped(catalog):
+    adapter = themepack.adapter_theme("antora")
+    adapter.contract = 2
+    found = themepack.list_packs("antora", adapter, themepack.Catalog(str(catalog)))
+    assert dict(names(found.declared))["both"] == "mapped"
+
+
+def test_catalog_over_http(catalog):
+    with serve(files_in(catalog)) as url:
+        assert names(listing("mkdocs", url).declared) == names(listing("mkdocs", catalog).declared)
+
+
+def test_the_environment_names_the_catalog(catalog, monkeypatch):
+    monkeypatch.setenv("CC_GUIDE_THEME_CATALOG", str(catalog))
+    assert themepack.Catalog().location == str(catalog)
+    monkeypatch.delenv("CC_GUIDE_THEME_CATALOG")
+    assert themepack.Catalog().location == "https://github.com/rhuss/cc-guide-themes/releases/latest/download"
+
+
+def error_of(location) -> str:
+    found = listing("gfm", location)
+    assert names(found.builtin) == [("base", "native"), ("neutral", "mapped")]
+    assert found.declared == [] and found.other == [] and "\n" not in found.error
+    return found.error
+
+
+def test_unreachable_directory(tmp_path):
+    assert error_of(tmp_path / "none").endswith("No such file or directory")
+
+
+def test_unreachable_server_and_missing_index(tmp_path):
+    with serve(files_in(tmp_path)) as url:
+        assert error_of(url) == "HTTP status 404"
+    assert "refused" in error_of(url).lower()
+
+
+def test_a_server_that_never_answers(monkeypatch):
+    monkeypatch.setattr(themepack, "OPEN_SECONDS", 0.3)
+    release = threading.Event()
+    with serve(lambda path: (release.wait(5), (200, {}, b"{}"))[1]) as url:
+        start = time.monotonic()
+        assert error_of(url) == "no answer within 0.3 s"
+        assert time.monotonic() - start < 2
+        release.set()
+
+
+@pytest.mark.parametrize("text,error", [
+    ("<html>", "index.json is not JSON"),
+    ("[]", "index.json is not a catalog index"),
+    ('{"schema": 1}', "index.json is not a catalog index"),
+    ('{"schema": 2, "packs": []}', "index.json has schema 2, this plugin reads 1; update the plugin"),
+])
+def test_unusable_index(text, error, tmp_path):
+    (tmp_path / "index.json").write_text(text)
+    assert error_of(tmp_path) == error
+
+
+def change_index(catalog: Path, change) -> None:
+    path = catalog / "index.json"
+    index = json.loads(path.read_text())
+    change(index["packs"])
+    path.write_text(json.dumps(index))
+
+
+def test_reserved_and_broken_entries_are_ignored(catalog):
+    def change(packs):
+        packs[0]["manifest"]["name"] = "neutral"
+        packs[1]["intent"] = None
+        packs.append("x")
+    change_index(catalog, change)
+    found = listing("antora", catalog)
+    assert names(found.declared) == [("low-contrast", "native")] and len(found.ignored) == 3
+    assert [e.source for e in found.builtin] == ["builtin", "builtin"]
+
+
+def test_the_highest_version_wins(catalog):
+    def change(packs):
+        both = next(p for p in packs if p["manifest"]["name"] == "both")
+        for version in ("1.10.0", "1.9.0"):
+            packs.append({**both, "manifest": {**both["manifest"], "version": version}, "archive": f"both-{version}.zip"})
+    change_index(catalog, change)
+    assert [e.version for e in listing("antora", catalog).declared if e.name == "both"] == ["1.10.0"]
+
+
+@pytest.mark.parametrize("url", ["http://example.com/themes", "ftp://example.com", "file:///tmp"])
+def test_only_https(url):
+    assert error_of(url) == f"{url}: only https URLs and directories are supported"
+
+
+def test_redirect_to_plain_http_is_refused():
+    with serve(lambda path: (302, {"Location": "http://example.com/index.json"}, b"")) as url:
+        assert error_of(url) == "redirect to http://example.com/index.json refused (https only)"
+
+
+def test_previews_of_declared_packs(catalog, tmp_path):
+    found = themepack.list_packs("mkdocs", themepack.adapter_theme("mkdocs"), themepack.Catalog(str(catalog)),
+                                 tmp_path / "previews")
+    assert [Path(e.preview).name for e in found.declared] == ["mkdocs-only.png", "both.png"]
+    assert (tmp_path / "previews" / "both.png").read_bytes() == (PACKS / "both/previews/mkdocs.png").read_bytes()
+
+
+# --- stage, diff, apply (T022, FR-025, FR-026) ----------------------------------------------------------------
+
+GUIDE = """# My guide
+schema: 1
+title: "My guide"     # shown in the header
+format: {fmt}
+personas:
+  - {{id: a, title: A, start: a}}
+
+# The theme of this guide:
+
+# A comment at the end
+"""
+
+
+@pytest.fixture
+def guide(tmp_path):
+    """guide(fmt, extra=""): a guide project with a vendored adapter, extra appended to guide.yaml."""
+    def make(fmt: str = "antora", extra: str = "") -> Path:
+        root = tmp_path / "guide"
+        (root / "tools" / "guide").mkdir(parents=True)
+        shutil.copy(REPO / "guide" / "adapters" / fmt / "adapter.yaml", root / "tools" / "guide" / "adapter.yaml")
+        (root / "guide.yaml").write_text(GUIDE.format(fmt=fmt) + extra)
+        (root / "baseline.yaml").write_text("captured: 2026-01-01\nsources:\n  - {id: s, repo: o/r, commit: "
+                                            + "a" * 40 + "}\n")
+        (root / "inputs.yaml").write_text("inputs: []\n")
+        if fmt == "gfm":
+            (root / "pandoc").mkdir()
+            shutil.copy(REPO / "guide/adapters/gfm/scaffold/pandoc/render.sh", root / "pandoc" / "render.sh")
+        return root
+    return make
+
+
+def snapshot(root: Path) -> dict[str, bytes]:
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def put(root: Path, name: str, tmp_path: Path, location=None, **kw) -> themepack.Stage:
+    return themepack.stage(root, name, tmp_path / "stage", catalog=themepack.Catalog(str(location)), **kw)
+
+
+def adopt(root: Path, name: str, tmp_path: Path, location=None, keep=(), take=()) -> None:
+    themepack.apply(put(root, name, tmp_path, location).dir, set(keep), set(take))
+
+
+def test_adopt_a_native_variant(guide, tmp_path, catalog):
+    root = guide()
+    before = snapshot(root)
+    staged = put(root, "both", tmp_path, catalog)
+    assert (staged.pack, staged.version, staged.source, staged.variant) == ("both", "1.2.0", "catalog", "native")
+    assert staged.gaps == [] and snapshot(root) == before
+    assert [(c.path, c.kind, c.author_changed) for c in themepack.diff(staged.dir)] == [
+        ("fonts/Karla-OFL.txt", "added", False), ("fonts/Karla-VF.woff2", "added", False), ("theme.yaml", "added", False)]
+    assert snapshot(root) == before
+    themepack.apply(staged.dir)
+    assert (root / "theme/theme.yaml").read_bytes() == (PACKS / "both/variants/antora/theme.yaml").read_bytes()
+    origin = guidecfg.load_guide(root).theme
+    assert (origin.pack, origin.version, origin.source, origin.variant) == ("both", "1.2.0", "catalog", "native")
+    assert origin.files == {rel: themepack._sha((root / "theme" / rel).read_bytes()) for rel in (
+        "theme.yaml", "fonts/Karla-OFL.txt", "fonts/Karla-VF.woff2")}
+    assert guidecfg.validate(root) == ([], [])
+    assert (root / "guide.yaml").read_text().startswith(before["guide.yaml"].decode())      # comments stay
+    assert sorted(p.name for p in root.iterdir()) == ["baseline.yaml", "guide.yaml", "inputs.yaml", "theme", "tools"]
+
+
+def test_adopt_a_mapped_variant(guide, tmp_path, catalog):
+    root = guide("mkdocs")
+    adopt(root, "both", tmp_path, catalog)
+    assert guidecfg.load_guide(root).theme.variant == "mapped" and guidecfg.validate(root)[0] == []
+    parsed = theme.load(root)
+    assert parsed.alternate["accent"] == "#ff9e8a" and parsed.fonts["body"].family == "Karla"
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+@pytest.mark.parametrize("name", themepack.BUILTIN)
+def test_adopt_a_builtin_pack_without_a_catalog(guide, tmp_path, fmt, name):
+    root = guide(fmt)
+    adopt(root, name, tmp_path, tmp_path / "no-catalog")
+    assert guidecfg.validate(root) == ([], []) and guidecfg.load_guide(root).theme.source == "builtin"
+    assert theme.load(root).empty is (name == "base")
+
+
+@pytest.mark.parametrize("name,fmt", [("both", "antora"), ("both", "mkdocs"), ("neutral", "gfm")])
+def test_two_adoptions_are_identical(guide, tmp_path, catalog, name, fmt):
+    first = snapshot(put(guide(fmt), name, tmp_path, catalog).theme_dir)
+    assert snapshot(put(tmp_path / "guide", name, tmp_path, catalog).theme_dir) == first
+
+
+def refused(call, code: int = 1) -> str:
+    with pytest.raises(themepack.PackError) as err:
+        call()
+    assert err.value.code == code
+    return str(err.value)
+
+
+def rewrite_zip(path: Path, change) -> None:
+    """Rebuild an archive with change(files) applied to its {name: bytes}."""
+    with zipfile.ZipFile(path) as zf:
+        files = {info.filename: zf.read(info) for info in zf.infolist()}
+    change(files)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda f: f.update({"intent.yaml": f["intent.yaml"] + b"\n"}), "checksum of intent.yaml"),
+    (lambda f: f.update({"extra.css": b"a{}"}), "unexpected file extra.css"),
+    (lambda f: f.pop("intent.yaml"), "missing file intent.yaml"),
+    (lambda f: f.update({"../evil.txt": b"x"}), "unsafe entry ../evil.txt"),
+    (lambda f: f.update({"/evil.txt": b"x"}), "unsafe entry /evil.txt"),
+])
+def test_tampered_archives_are_refused(guide, tmp_path, catalog, change, reason):
+    root = guide()
+    rewrite_zip(catalog / "both-1.2.0.zip", change)
+    before = snapshot(root)
+    assert refused(lambda: put(root, "both", tmp_path, catalog)) == \
+        f"pack both does not match the catalog index: {reason}"
+    assert snapshot(root) == before and not (tmp_path / "evil.txt").exists()
+
+
+def test_links_and_junk_in_archives_are_refused(guide, tmp_path, catalog):
+    root = guide()
+    path = catalog / "both-1.2.0.zip"
+    info = zipfile.ZipInfo("intent.yaml")
+    info.create_system, info.external_attr = 3, 0o120777 << 16
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(info, "/etc/passwd")
+    assert "unsafe entry intent.yaml" in refused(lambda: put(root, "both", tmp_path, catalog))
+    path.write_bytes(b"not a zip")
+    assert "not a readable archive" in refused(lambda: put(root, "both", tmp_path, catalog))
+
+
+def test_large_packs_are_refused(guide, tmp_path, catalog, monkeypatch):
+    monkeypatch.setattr(themepack, "MAX_BYTES", 15_000)
+    entry = json.loads((catalog / "index.json").read_text())["packs"][0]
+    data = (catalog / entry["archive"]).read_bytes()
+    with pytest.raises(themepack.PackError, match="MB unpacked"):
+        themepack._unpack("x", data, entry["files"])
+
+
+def test_unknown_pack(guide, tmp_path, catalog):
+    assert refused(lambda: put(guide(), "nope", tmp_path, catalog)) == "no pack nope in the catalog"
+
+
+def test_native_variant_for_another_contract(guide, tmp_path, catalog):
+    root = guide()
+    edit(root / "tools/guide/adapter.yaml", lambda d: d["theme"].update(contract=2))
+    message = refused(lambda: put(root, "both", tmp_path, catalog), code=3)
+    assert "made for theme contract 1, the guide's toolkit has 2; use --no-native" in message
+    assert not (tmp_path / "stage").exists()
+    staged = put(root, "both", tmp_path, catalog, native=False)
+    assert staged.variant == "mapped" and "contract: 2" in (staged.theme_dir / "theme.yaml").read_text()
+
+
+def test_a_toolkit_without_themes_asks_for_the_refresh(guide, tmp_path):
+    root = guide()
+    edit(root / "tools/guide/adapter.yaml", lambda d: d.pop("theme"))
+    assert "refresh the toolkit" in refused(lambda: put(root, "base", tmp_path))
+
+
+def test_the_stage_must_be_outside_the_guide(guide, tmp_path):
+    root = guide()
+    for out in (root, root / "build" / "stage", tmp_path):
+        assert "must be outside the guide project" in refused(lambda: themepack.stage(root, "base", out))
+    (tmp_path / "used").mkdir()
+    (tmp_path / "used" / "x").write_text("")
+    assert "not empty and not a stage" in refused(lambda: themepack.stage(root, "base", tmp_path / "used"))
+
+
+@pytest.mark.parametrize("change", [
+    lambda root: (root / "theme" / "theme.yaml").write_text("changed"),
+    lambda root: (root / "theme" / "new.css").write_text(""),
+    lambda root: (root / "guide.yaml").write_text((root / "guide.yaml").read_text().replace("variant: native", "variant: mapped")),
+])
+def test_a_guide_changed_after_the_stage(guide, tmp_path, change):
+    root = guide()
+    adopt(root, "neutral", tmp_path)
+    staged = put(root, "base", tmp_path)
+    change(root)
+    before = snapshot(root)
+    assert "changed since the stage was made" in refused(lambda: themepack.apply(staged.dir))
+    assert snapshot(root) == before
+
+
+def test_branding_theme_needs_the_migration(guide, tmp_path):
+    root = guide(extra="branding:\n  wordmark: G\n  theme: neutral\n")
+    assert "run `themepack.py migrate` first" in refused(lambda: put(root, "base", tmp_path))
+
+
+def test_a_wordmark_the_fonts_cannot_draw_is_refused(guide, tmp_path, catalog):
+    root = guide(extra="branding:\n  wordmark: \"\u4e2d\"\n")
+    assert 'no glyph for "\u4e2d"' in refused(lambda: put(root, "both", tmp_path, catalog))
+
+
+def test_a_failed_apply_leaves_the_old_theme(guide, tmp_path, monkeypatch):
+    root = guide()
+    adopt(root, "neutral", tmp_path)
+    staged = put(root, "base", tmp_path)
+    before = snapshot(root)
+
+    def fail(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(themepack.os, "replace", fail)
+    with pytest.raises(OSError, match="disk full"):
+        themepack.apply(staged.dir)
+    assert snapshot(root) == before
+
+
+def test_the_theme_block_is_replaced_in_place(guide, tmp_path):
+    root = guide(extra="theme:\n  pack: old\n  # inside\n  version: 1.0.0\n# after\ndrift:\n  schedule: \"off\"\n")
+    adopt(root, "base", tmp_path)
+    text = (root / "guide.yaml").read_text()
+    assert text.count("theme:") == 1 and "# inside" not in text and "old" not in text
+    assert text.endswith("# after\ndrift:\n  schedule: \"off\"\n") and '"My guide"     # shown in the header' in text
+
+
+def test_windows_line_ends_stay(guide, tmp_path):
+    root = guide()
+    path = root / "guide.yaml"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    adopt(root, "base", tmp_path)
+    assert b"\n" not in path.read_bytes().replace(b"\r\n", b"") and guidecfg.validate(root)[0] == []
+
+
+def test_a_linked_theme_directory_is_refused(guide, tmp_path):
+    root = guide()
+    (tmp_path / "elsewhere").mkdir()
+    (root / "theme").symlink_to(tmp_path / "elsewhere")
+    assert "links are not allowed" in refused(lambda: put(root, "base", tmp_path))
+
+
+def test_cli_adoption(guide, tmp_path, catalog, monkeypatch, capsys):
+    monkeypatch.setenv("CC_GUIDE_THEME_CATALOG", str(catalog))
+    root = guide("mkdocs")
+    out = str(tmp_path / "stage")
+    assert themepack.main(["list", "--format", "mkdocs"]) == 0
+    assert "  mkdocs-only 1.0.0 [native] MkDocs Only: Plum header for MkDocs guides.\n" in capsys.readouterr().out
+    assert themepack.main(["stage", "--root", str(root), "--pack", "low-contrast", "--out", out]) == 0
+    assert "gap accent: contrast 2.2:1 on page_background" in capsys.readouterr().out
+    assert themepack.main(["stage", "--root", str(root), "--pack", "both", "--out", out]) == 0
+    assert themepack.main(["diff", "--stage", out]) == 0
+    assert "added theme.yaml\n" in capsys.readouterr().out
+    assert themepack.main(["apply", "--stage", out]) == 0
+    assert themepack.main(["status", "--root", str(root)]) == 0
+    assert capsys.readouterr().out.endswith("current\n")
+    assert themepack.main(["stage", "--root", str(root), "--pack", "nope", "--out", out]) == 1
+    with pytest.raises(SystemExit) as err:
+        themepack.main(["list", "--format", "word"])
+    assert err.value.code == 2
+
+
+def test_cli_list_without_a_catalog(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CC_GUIDE_THEME_CATALOG", str(tmp_path / "none"))
+    assert themepack.main(["list", "--format", "gfm", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert [p["name"] for p in json.loads(out)["builtin"]] == ["base", "neutral"]
+    assert err.startswith("catalog unreachable: ") and err.count("\n") == 1
