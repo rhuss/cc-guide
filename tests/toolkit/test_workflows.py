@@ -120,7 +120,7 @@ def test_evolve_pages_mode():
                    "not a GitHub remote", "`make site` and the leak check",
                    "create section 9 step 2", "Toolkit 0.5.0 adds"):
         assert phrase in evolve, phrase
-    assert "without `--check`, `--pages`, or `--visuals`" in preflight
+    assert "without `--check`, `--pages`, `--visuals`, or `--theme`" in preflight
     assert "gh repo view --json visibility,defaultBranchRef" in evolve
     assert "`{{BRANCH}}` set to the default branch" in evolve
     section = evolve.split("## 3a.")[1].split("## 3b.")[0]
@@ -247,7 +247,8 @@ def test_evolve_help_runs_without_checks():
     assert "`evolve --help` (or `-h`) never runs preflight" in preflight
     for phrase in ("## Guide setups", "## Where to run it", "Separate guide", "Embedded guide",
                    "In-repo guide", "Nested separate guide", "Foreign guide", "--dir PATH",
-                   "up to three levels below", "evolve --adopt`", "evolve --check`", "evolve --pages`", "evolve --visuals`"):
+                   "up to three levels below", "evolve --adopt`", "evolve --check`", "evolve --pages`", "evolve --visuals`",
+                   "evolve --theme`"):
         assert phrase in help_text, phrase
     for text in [evolve, help_text, preflight] + wrappers:
         assert chr(0x2014) not in text and chr(0x2013) not in text
@@ -342,3 +343,21 @@ def test_guide_template_describes_the_theme_block():
     checker = guidecfg._Checker(GUIDE / "guide.yaml")
     guidecfg._load_theme(checker, data["theme"])
     assert checker.problems == [] and set(data["theme"]) == guidecfg.THEME_KEYS
+
+
+def test_evolve_theme_mode():
+    evolve = (GUIDE / "skills" / "evolve" / "SKILL.md").read_text()
+    wrappers = [(GUIDE / "commands" / "evolve.md").read_text(), (GUIDE / "opencode" / "command" / "evolve.md").read_text()]
+    for text in [evolve] + wrappers:
+        assert "[--theme [PACK]]" in text.split("argument-hint:")[1].splitlines()[0]
+    section = evolve.split("## 3c. Theme (`--theme [PACK]`")[1].split("## 4.")[0]
+    assert "below 0.10.0" in section and "Without the refresh, stop" in section
+    order = [section.index(f"**{step}**") for step in
+             ("Toolkit", "Current state", "Migration", "gfm hook", "Choose and adopt", "Check and commit")]
+    assert order == sorted(order), order
+    for state in ("`none`", "`hand-written`", "`current`", "`update <name> <old> <new>`", "`unknown <name> <reason>`"):
+        assert state in section, state
+    assert "Toolkit 0.10.0 adds project themes" in evolve
+    assert "**Theme pack**" in evolve.split("## 4. Drift")[1].split("## 5.")[0]
+    skill = (GUIDE / "skills" / "theme" / "SKILL.md").read_text()
+    assert "--keep <path>" in skill and "--take <path>" in skill and "themepack.py\" migrate" in skill

@@ -5,7 +5,7 @@ Keeps an existing guide current after its sources changed. It compares the pinne
 ## Usage
 
 ```text
-/guide:evolve [--check] [--adopt] [--pages] [--visuals] [--to ID=REF]... [--input PATH]... [--rigor fast|standard|strict] [--dir PATH]
+/guide:evolve [--check] [--adopt] [--pages] [--visuals] [--theme [PACK]] [--to ID=REF]... [--input PATH]... [--rigor fast|standard|strict] [--dir PATH]
 /guide:evolve --help
 ```
 
@@ -18,6 +18,7 @@ Keeps an existing guide current after its sources changed. It compares the pinne
 | `/guide:evolve --adopt` | Brings a guide that cc-guide did not create under cc-guide (toolkit, `guide.yaml`, baseline, source blocks) | yes |
 | `/guide:evolve --pages` | Sets up the GitHub Pages workflow for an Antora or MkDocs guide | no |
 | `/guide:evolve --visuals` | Sets up captured visuals (`visuals.yaml`, build targets, optional CI workflow) | no |
+| `/guide:evolve --theme` | Lists the theme packs for the guide's format and adopts one after showing what changes; also updates an adopted pack and moves `branding.theme` and `branding.color` into a project theme. `--theme PACK` names the pack | no |
 
 ## Options
 

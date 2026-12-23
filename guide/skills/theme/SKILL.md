@@ -72,4 +72,20 @@ AskUserQuestion takes four options per question. With more packs, show the whole
    uv run "$PLUGIN/toolkit/themepack.py" apply --stage "$STAGE/theme-<name>"
    ```
 
-   It writes `theme/` and the `theme` block of `guide.yaml` (pack, version, variant, checksums) together, or nothing. Then run `uv run tools/guide/guidecfg.py validate` in `GUIDE` and delete `STAGE`.
+   Every file marked `(you changed it since it was adopted)` needs the author's choice first. For each one, show both versions (the changed values, or the text difference) and ask: keep your file, or take the pack's? Pass the answers as `--keep <path>` and `--take <path>`; without them `apply` names the open files and writes nothing. A kept file stays marked as changed, so the next update asks again. When a kept `theme.yaml` names a file the new version no longer has, `apply` refuses with the validation lines: ask again for that file.
+
+   `apply` writes `theme/` and the `theme` block of `guide.yaml` (pack, version, variant, checksums) together, or nothing. Then run `uv run tools/guide/theme.py validate` in `GUIDE` (the other configuration files may not exist yet in create) and delete `STAGE`.
+
+## 3. Draft what the mapping leaves open
+
+Only for a stage with `gap` lines, before it is shown in section 2 step 2.
+
+## 4. Migrate `branding.theme` and `branding.color`
+
+For an Antora guide whose `guide.yaml` still has one of the two settings (evolve only; create never writes them together with a pack):
+
+```bash
+uv run "$PLUGIN/toolkit/themepack.py" migrate --root "$GUIDE" --out "$STAGE/migrate"
+```
+
+It stages the built-in pack with the same look (`neutral` for `theme: neutral`, else `base`) plus the color as accent, and removes the two settings from the `branding` block; every other line and comment of `guide.yaml` stays. A guide that already has a project theme keeps it, and only the two settings go. Show the output and the `diff`, say that the pages keep their look, ask, and `apply` as in section 2. The accent counts as the author's change, so a later update of the pack asks before it replaces it.

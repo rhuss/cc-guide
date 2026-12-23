@@ -50,8 +50,9 @@ def lines_of(path: Path) -> list[str]:
 
 @pytest.mark.parametrize("change,line", [
     (lambda d: d.update(schema=2), "pack.yaml:schema: unsupported schema version 2 (expected 1)"),
-    (lambda d: d.update(name="Both"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and - (got Both)"),
-    (lambda d: d.update(name="x"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and - (got x)"),
+    (lambda d: d.update(name="Both"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and -, without a leading - (got Both)"),
+    (lambda d: d.update(name="x"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and -, without a leading - (got x)"),
+    (lambda d: d.update(name="-x"), "pack.yaml:name: must be 2 to 40 of a-z, 0-9, and -, without a leading - (got -x)"),
     (lambda d: d.update(name="other"), "pack.yaml:name: must equal the directory name both (got other)"),
     (lambda d: d.pop("title"), "pack.yaml:title: must be one non-empty line of text"),
     (lambda d: d.update(description="a\nb"), "pack.yaml:description: must be one non-empty line of text"),
@@ -108,6 +109,15 @@ def test_index_refuses_reserved_names(name, packs, tmp_path):
     with pytest.raises(themepack.PackError, match=f"{name}: the name is reserved"):
         themepack.build_index(packs, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+def test_files_of_an_undeclared_variant_fail(packs, tmp_path):
+    folder = packs / "both" / "variants" / "gfm"
+    folder.mkdir()
+    (folder / "x.css").write_text('@import "https://x";')
+    (packs / "both" / "variants" / "y.css").write_text("")
+    message = "not part of a variant pack.yaml declares native"
+    assert themepack.check_pack(packs / "both")[0] == [("variants/gfm/x.css", message), ("variants/y.css", message)]
 
 
 def test_index_refuses_a_broken_pack(packs, tmp_path):
@@ -478,6 +488,50 @@ def test_native_variant_for_another_contract(guide, tmp_path, catalog):
     assert staged.variant == "mapped" and "contract: 2" in (staged.theme_dir / "theme.yaml").read_text()
 
 
+def test_a_catalog_pack_is_adopted_whatever_other_backends_it_names(guide, tmp_path, packs, monkeypatch):
+    # The plugin moves on to Antora contract 2: a pack made for contract 1 is still adopted for
+    # MkDocs, and for Antora from its design intent; unknown backends do not matter either.
+    out = next_catalog(packs, tmp_path)
+    index = json.loads((out / "index.json").read_text())
+    entry = next(p for p in index["packs"] if p["manifest"]["name"] == "both")
+    folder = packs / "both"
+    edit(folder / "pack.yaml", lambda d: d["backends"].update(
+        hugo={"contract": 1, "variant": "mapped", "preview": "previews/antora.png"}))
+    data, sums = themepack._archive(folder)
+    (out / entry["archive"]).write_bytes(data)
+    entry.update(manifest=yaml.safe_load((folder / "pack.yaml").read_text()), files=sums)
+    (out / "index.json").write_text(json.dumps(index))
+    adapters = Path(shutil.copytree(REPO / "guide" / "adapters", tmp_path / "adapters"))
+    edit(adapters / "antora" / "adapter.yaml", lambda d: d["theme"].update(contract=2))
+    monkeypatch.setattr(themepack, "ADAPTERS_DIR", adapters)
+    root = guide("mkdocs")
+    assert put(root, "both", tmp_path, out).variant == "mapped"
+    shutil.copy(adapters / "antora" / "adapter.yaml", root / "tools" / "guide" / "adapter.yaml")
+    edit(root / "guide.yaml", lambda d: d.update(format="antora"))
+    refused(lambda: put(root, "both", tmp_path, out), code=3)
+    assert put(root, "both", tmp_path, out, native=False).variant == "mapped"
+
+
+@pytest.mark.parametrize("name", ["123", "2026-01-01", "no"])
+def test_pack_names_that_yaml_reads_as_something_else(guide, tmp_path, packs, name):
+    (packs / "both").rename(packs / name)
+    edit(packs / name / "pack.yaml", lambda d: d.update(name=name))
+    themepack.build_index(packs, tmp_path / "out")
+    root = guide()
+    adopt(root, name, tmp_path, tmp_path / "out")
+    assert guidecfg.validate(root)[0] == [] and guidecfg.load_guide(root).theme.pack == name
+
+
+def test_a_stage_edited_by_hand_is_refused(guide, tmp_path, catalog):
+    root = guide()
+    staged = put(root, "both", tmp_path, catalog)
+    path = staged.theme_dir / "theme.yaml"
+    path.write_text(path.read_text().replace("#a83a26", "#112233"))
+    before = snapshot(root)
+    assert "changed by hand" in refused(lambda: themepack.apply(staged.dir))
+    assert snapshot(root) == before
+
+
 def test_a_toolkit_without_themes_asks_for_the_refresh(guide, tmp_path):
     root = guide()
     edit(root / "tools/guide/adapter.yaml", lambda d: d.pop("theme"))
@@ -822,6 +876,12 @@ def test_migrate_a_guide_that_already_has_a_theme(guide, tmp_path):
 def test_nothing_to_migrate(guide, tmp_path):
     root = guide(extra=BRANDING.format(lines=""))
     assert "nothing to migrate" in refused(lambda: themepack.migrate(root, tmp_path / "stage"))
+
+
+def test_migrate_a_branding_block_with_nothing_else(guide, tmp_path):
+    root = guide(extra="branding:\n  theme: neutral\n# after\n")
+    themepack.apply(themepack.migrate(root, tmp_path / "stage").dir)
+    assert "branding" not in yaml.safe_load((root / "guide.yaml").read_text()) and guidecfg.validate(root)[0] == []
 
 
 def test_a_branding_block_in_flow_style_is_not_guessed_at(guide, tmp_path):

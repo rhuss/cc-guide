@@ -791,7 +791,7 @@ def _load_pages(c: _Checker, value: Any, fmt: Any) -> Pages:
 
 def _load_theme(c: _Checker, value: Any) -> ThemeOrigin:
     block = c.mapping(value, "theme", THEME_KEYS, THEME_KEYS)
-    pack = c.slug(block["pack"], "theme.pack") if block.get("pack") else ""
+    pack = c.slug(block["pack"], "theme.pack") if block.get("pack") not in (None, "") else ""
     version = str(block.get("version", ""))
     if version and not VERSION_RE.fullmatch(version):
         c.add("theme.version", f"must be MAJOR.MINOR.PATCH (got {version})")

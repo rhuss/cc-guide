@@ -55,7 +55,7 @@ MANIFEST, INTENT, INDEX = "pack.yaml", "intent.yaml", "index.json"
 MANIFEST_KEYS = ("schema", "name", "title", "description", "version", "author", "license", "backends")
 BACKEND_KEYS = ("contract", "variant", "preview")
 VARIANTS = ("native", "mapped", "drafted")
-NAME_RE = re.compile(r"[a-z0-9-]{2,40}")
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
 VERSION_RE = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DESCRIPTION_MAX = 120
@@ -122,7 +122,7 @@ def parse_manifest(data: Any, base: Path | None) -> tuple[Manifest | None, Pairs
         p.add("schema", f"unsupported schema version {project_theme._got(data.get('schema'))} (expected 1)")
     name = data.get("name")
     if not isinstance(name, str) or not NAME_RE.fullmatch(name):
-        p.add("name", f"must be 2 to 40 of a-z, 0-9, and - (got {project_theme._got(name)})")
+        p.add("name", f"must be 2 to 40 of a-z, 0-9, and -, without a leading - (got {project_theme._got(name)})")
     elif base is not None and base.name != name:
         p.add("name", f"must equal the directory name {base.name} (got {name})")
     for key in ("title", "description", "author", "license"):
@@ -292,21 +292,29 @@ def _variant_problems(pack: Pack, fmt: str, backend: Backend, states: dict[str, 
     return []
 
 
+def _file_problems(path: Path) -> Pairs:
+    """Problems of a pack's files. A variant may refer to shared fonts, so its references and
+    licenses are left out here: they are checked on the files adoption would copy."""
+    return [(loc, msg) for loc, msg in project_theme.check_files(path, "")
+            if not (_in_variant(loc) and (msg.startswith("reference to ") or msg.endswith("has no license file")))]
+
+
 def check_pack(path: Path) -> tuple[Pairs, dict[str, str]]:
     """The problems of a pack, and per declared backend how it is supported."""
     path = Path(path).resolve()
     if not path.is_dir():
         return [(str(path), "not a directory")], {}
-    # A variant may refer to shared fonts, so its references and licenses are checked below
-    # on the files adoption would copy.
-    problems = [(loc, msg) for loc, msg in project_theme.check_files(path, "")
-                if not (_in_variant(loc) and (msg.startswith("reference to ") or msg.endswith("has no license file")))]
+    problems = _file_problems(path)
     if any(msg == project_theme.LINKS_MSG for _, msg in problems):
         return problems, {}
     pack, more = _read_pack(path)
     problems += more
     states: dict[str, str] = {}
     if pack is not None:
+        native = {fmt for fmt, backend in pack.manifest.backends.items() if backend.variant == "native"}
+        for rel in project_theme._walk(path / "variants")[0]:
+            if PurePosixPath(rel).parts[0] not in native or len(PurePosixPath(rel).parts) == 1:
+                problems.append((f"variants/{rel}", f"not part of a variant {MANIFEST} declares native"))
         for fmt, backend in pack.manifest.backends.items():
             problems += [p for p in _variant_problems(pack, fmt, backend, states) if p not in problems]
     return problems, states
@@ -484,15 +492,16 @@ class Catalog:
         return found
 
     def fetch(self, name: str, dest: Path) -> Pack:
-        """Unpack a pack of the catalog into dest/<name> and check it against the index."""
+        """Unpack a pack of the catalog into dest/<name> and check it against the index and
+        for unsafe files. Whether it fits an adapter is not checked here: a pack may name
+        backends or contracts this plugin does not have and still be adopted for another."""
         entry = self.entries().get(name)
         if entry is None:
             raise PackError(f"no pack {project_theme._got(name)} in the catalog")
         files = _unpack(name, self.read(entry.archive), entry.files)
         folder = Path(dest) / name
         _write_files(files, folder)
-        problems, _ = check_pack(folder)
-        if problems:
+        if problems := _file_problems(folder):
             raise PackError(_lines(problems))
         pack = load_pack(folder)
         if pack.manifest != entry.manifest:
@@ -661,6 +670,7 @@ class Stage:
     gaps: list[Gap] = field(default_factory=list)           # options still unset
     fillable: list[str] = field(default_factory=list)       # options `fill` may set
     files: dict[str, str] = field(default_factory=dict)     # checksums of the pack's variant
+    staged: dict[str, str] = field(default_factory=dict)    # checksums of <dir>/theme/ as written
     guide_state: str = ""
     branding_removed: list[str] = field(default_factory=list)
 
@@ -668,10 +678,16 @@ class Stage:
     def theme_dir(self) -> Path:
         return self.dir / project_theme.THEME_DIR
 
+    def write(self, files: dict[str, bytes]) -> None:
+        """Write the proposed files and stage.json."""
+        _write_files(files, self.theme_dir)
+        self.staged = {rel: _sha(data) for rel, data in sorted(files.items())}
+        self.save()
+
     def save(self) -> None:
         data = {"root": str(self.root), "pack": self.pack, "version": self.version, "source": self.source,
                 "variant": self.variant, "gaps": [[g.option, g.reason] for g in self.gaps], "fillable": self.fillable,
-                "files": self.files, "guide_state": self.guide_state, "branding_removed": self.branding_removed}
+                "files": self.files, "staged": self.staged, "guide_state": self.guide_state, "branding_removed": self.branding_removed}
         (self.dir / STAGE_FILE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
@@ -808,9 +824,8 @@ def stage(root: Path, name: str, out: Path, native: bool = True, catalog: Catalo
     root, out = _open_stage(root, out)
     staged = Stage(out, root, pack.manifest.name, pack.manifest.version, source, variant, gaps,
                    [gap.option for gap in gaps], {rel: _sha(data) for rel, data in sorted(files.items())},
-                   _guide_state(root))
-    _write_files(files, staged.theme_dir)
-    staged.save()
+                   guide_state=_guide_state(root))
+    staged.write(files)
     return staged
 
 
@@ -899,7 +914,9 @@ def diff(stage_dir: Path) -> list[Change]:
 
 def _theme_block(staged: Stage, newline: str) -> str:
     lines = ["theme:                           # written by adoption; do not edit"]
-    lines += [f"  {key}: {getattr(staged, key)}" for key in ORIGIN_KEYS]
+    for key in ORIGIN_KEYS:
+        value = getattr(staged, key)            # a name such as 123 or no needs quotes in YAML
+        lines.append(f"  {key}: {value if yaml.safe_load(value) == value else json.dumps(value)}")
     lines += ["  files:                         # as adopted, not as changed later"]
     lines += [f"    {rel if rel[0].isalpha() else json.dumps(rel)}: {sha}" for rel, sha in sorted(staged.files.items())]
     return newline.join(lines) + newline
@@ -920,6 +937,9 @@ def _edit_guide(staged: Stage) -> str:
                        if line.strip() and not line.lstrip().startswith("#")), "")
         drop = re.compile(rf"""{re.escape(indent)}(["']?)({'|'.join(staged.branding_removed)})\1\s*:""")
         lines[start + 1:end] = [line for line in body if not (indent and drop.match(line))]
+        if not want["branding"]:                # nothing else was set: the block goes as well
+            del want["branding"]
+            lines[slice(*_block_span(lines, "branding"))] = []
     if staged.pack:
         block = _theme_block(staged, newline)
         want["theme"] = yaml.safe_load(block)["theme"]
@@ -953,6 +973,8 @@ def apply(stage_dir: Path, keep: set[str] = frozenset(), take: set[str] = frozen
     root, keep, take = staged.root, set(keep), set(take)
     if _guide_state(root) != staged.guide_state:
         raise PackError("the guide's theme changed since the stage was made; stage the pack again")
+    if {rel: _sha(data) for rel, data in _theme_files(staged.theme_dir).items()} != staged.staged:
+        raise PackError("the staged files were changed by hand; stage the pack again and use fill")
     asked = {change.path for change in _staged_changes(staged) if change.author_changed}
     if both := sorted(keep & take):
         raise PackError(f"{both[0]}: --keep and --take exclude each other")
@@ -1031,9 +1053,9 @@ def fill(stage_dir: Path, values: dict[str, str]) -> Stage:
         if project_theme.contrast(parsed.colors["accent"], "#ffffff") >= project_theme.MIN_CONTRAST:
             parsed.pdf["accent"] = parsed.colors["accent"]
     text = project_theme.dump(parsed)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode())
     staged.gaps = [gap for gap in staged.gaps if gap.option not in values]
-    staged.files["theme.yaml"] = _sha(text.encode())        # the draft is what gets adopted
+    staged.files["theme.yaml"] = staged.staged["theme.yaml"] = _sha(text.encode())  # the draft is what gets adopted
     staged.save()
     return staged
 
@@ -1120,8 +1142,7 @@ def migrate(root: Path, out: Path) -> Stage:
     staged = Stage(out, root, *origin, files=sums, guide_state=_guide_state(root), branding_removed=removed)
     if problems := _merged_problems(root, files, _edit_guide(staged)):
         raise PackError(_lines(problems))
-    _write_files(files, staged.theme_dir)
-    staged.save()
+    staged.write(files)
     return staged
 
 
