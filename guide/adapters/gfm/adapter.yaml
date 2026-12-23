@@ -73,3 +73,18 @@ preview_port: 8642
 # Branding keys this adapter supports (specs/002-antora-branding/data-model.md, adapter
 # branding capability): none, so a guide.yaml `branding` block fails validation.
 branding: []
+
+# Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
+# from a theme pack's design intent: `from` names the intent role, `shade` a channel
+# factor, `contrast` the option it must be readable on, `default` today's color of
+# pandoc/page.css (links: the browser's). They shape the locally rendered view and the PDF;
+# GitHub's own rendering of the pages cannot be themed.
+theme:
+  contract: 1
+  alternate: false
+  colors:
+    accent: {from: accent, contrast: page_background, default: "#0000ee"}
+    accent_hover: {from: accent, shade: 0.75, default: "#0000ee"}
+    page_background: {from: page_background, default: "#ffffff"}
+    text: {from: text, contrast: page_background, default: "#1f2328"}
+    code_background: {from: surface, default: "#f6f8fa"}

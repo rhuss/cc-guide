@@ -55,3 +55,21 @@ preview_port: 8000
 # branding capability; wordmark and theme from specs/003-neutral-branding). guide.yaml
 # `branding` keys outside this list fail validation.
 branding: [logo_text, wordmark, logo, logo_alt, footer, favicon, color, theme]
+
+# Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
+# from a theme pack's design intent: `from` names the intent role, `shade` a channel
+# factor, `contrast` the option it must be readable on, `default` today's color of the
+# pinned UI bundle (css/site.css). A theme works only with the same `contract` number.
+# How each option reaches the pages: branding/contract.yaml, theme_selectors.
+theme:
+  contract: 1
+  alternate: false
+  colors:
+    header_background: {from: header_background, default: "#151515"}
+    header_text: {from: header_text, contrast: header_background, default: "#ffffff"}
+    header_rule: {type: rule, from: rule, default: none}
+    accent: {from: accent, contrast: page_background, default: "#0066cc"}
+    accent_hover: {from: accent, shade: 0.75, default: "#004d99"}
+    page_background: {from: page_background, default: "#ffffff"}
+    text: {from: text, contrast: page_background, default: "#151515"}
+    sidebar_background: {from: surface, default: "#f2f2f2"}
