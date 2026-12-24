@@ -1,0 +1,11 @@
+schema: 1
+name: base
+title: Base
+description: The look of the backend itself, without any change to colors or fonts.
+version: 1.0.0
+author: cc-guide
+license: MIT
+backends:
+  antora: {contract: 1, variant: native, preview: previews/antora.png}
+  mkdocs: {contract: 1, variant: native, preview: previews/mkdocs.png}
+  gfm: {contract: 1, variant: native, preview: previews/gfm.png}

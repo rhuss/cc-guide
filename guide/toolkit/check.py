@@ -21,6 +21,9 @@ carry the Red Hat Demo Platform notice unless `footer` is `rhdp` (FR-032, rule
 `branding`). With `theme: neutral`, every page of those views must also load
 css/theme-neutral.css and no Google Fonts stylesheet, and _/font/ must hold the
 vendored fonts and OFL.txt (specs/003-neutral-branding FR-026).
+For a guide with a project theme (theme/theme.yaml, any format), every page of the built
+views must load the theme's stylesheet, no page may refer to Google Fonts when the theme
+sets a font, and the site must hold the theme's fonts (rule `theme`).
 Antora navigation files must have a blank line before every list title after the first
 line (rule `nav-format`); a list title that repeats the item right below it is a warning.
 For an embedded guide (specs/005-embedded-guide), the front page (the host README) is a
@@ -65,6 +68,7 @@ from pathlib import Path
 import yaml
 
 import branding
+import theme as project_theme
 import guidecfg
 import region
 import sources
@@ -618,6 +622,59 @@ def check_neutral_theme(root: Path, guide: guidecfg.Guide) -> list[Violation]:
         for name in names:
             if not (base / "_" / branding.FONT_DIR / name).is_file():
                 out.append(Violation(f"build/{view}", 0, "branding", f"neutral theme font missing: {name}"))
+    return out
+
+
+# Per format: what the head of a page the site layout renders links (redirect pages and
+# exports have neither), and the directory of the theme files in the built site.
+THEME_HEAD = {"antora": "css/site.css", "mkdocs": "assets/stylesheets/main.", "gfm": project_theme.GFM_CSS}
+THEME_SITE_DIR = {"antora": "_/theme", "mkdocs": "assets/theme", "gfm": project_theme.GFM_FILES}
+
+
+def check_theme_site(root: Path, guide: guidecfg.Guide) -> list[Violation]:
+    """Built views of a guide with a project theme that do not carry it
+    (specs/010-theme-packs, contracts/theme-file.md).
+
+    Without a theme, with one that sets nothing, and with an invalid one (guidecfg.py
+    validate and every build report it) there is nothing to check.
+    """
+    root = Path(root)
+    if not project_theme.exists(root):
+        return []
+    try:
+        theme = project_theme.load(root)
+    except ValueError:
+        return []
+    if theme.empty:
+        return []
+    site_dir = THEME_SITE_DIR[guide.format]
+    stylesheet = f"{site_dir}/{project_theme.GENERATED_CSS}"
+    files = sorted({name for font in theme.fonts.values() for name in (font.license, *(f.file for f in font.files))})
+    out: list[Violation] = []
+    for view in ("site", "site-internal") if guide.internal_enabled else ("site",):
+        base = root / "build" / view
+        pages = sorted(p for p in base.rglob("*.html") if "_exports" not in p.relative_to(base).parts) \
+            if base.is_dir() else []
+        if not pages:
+            continue
+        if guide.format == "gfm":
+            css = base / project_theme.GFM_CSS
+            if not css.is_file() or project_theme.GFM_MARK not in css.read_text(errors="replace"):
+                out.append(Violation(f"build/{view}/{project_theme.GFM_CSS}", 0, "theme",
+                                     "does not hold the project theme"))
+        for page in pages:
+            tags = LINK_TAG_RE.findall(page.read_text(errors="replace"))
+            links = [dict(ATTR_RE.findall(tag)).get("href", "") for tag in tags]
+            if not any(THEME_HEAD[guide.format] in href for href in links):
+                continue
+            rel = f"build/{view}/{page.relative_to(base).as_posix()}"
+            if guide.format != "gfm" and not any(href.endswith(stylesheet) for href in links):
+                out.append(Violation(rel, 0, "theme", "page does not load the project theme"))
+            if theme.fonts and any(host in href for href in links for host in GOOGLE_FONTS):
+                out.append(Violation(rel, 0, "theme", "page still loads Google Fonts"))
+        for name in files:
+            if not (base / site_dir / name).is_file():
+                out.append(Violation(f"build/{view}", 0, "theme", f"project theme file missing: {name}"))
     return out
 
 
@@ -1184,6 +1241,7 @@ def check_pages(root: Path, guide: guidecfg.Guide, baseline: guidecfg.Baseline,
     if adapter.format == "antora" and guide.branding is not None:
         out.extend(check_branded_site(root, guide))
         out.extend(check_neutral_theme(root, guide))
+    out.extend(check_theme_site(root, guide))
     if structure:
         out.extend(check_structure(root, guide, adapter))
     return out

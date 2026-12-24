@@ -1,0 +1,9 @@
+schema: 1
+name: antora-only
+title: Antora Only
+description: Deep green header for Antora guides.
+version: 1.0.0
+author: Fixture Author
+license: Apache-2.0 AND OFL-1.1
+backends:
+  antora: {contract: 1, variant: native, preview: previews/antora.png}

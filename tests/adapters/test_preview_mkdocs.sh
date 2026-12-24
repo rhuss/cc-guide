@@ -72,4 +72,24 @@ cp "$tmp/start.md" "$page"
 printf '\nPreview marker two.\n' >> "$page"
 if wait_for 60 served_has 'Preview marker two'; then pass "recovers after the fix"; else failed "fix not served within 60 s"; fi
 
+# A project theme that appears while the preview runs (specs/010-theme-packs) is picked up.
+served_theme() { curl -fsS "http://127.0.0.1:$port/index.html" | grep -q 'assets/theme/guide-theme.css'; }
+served_accent() { curl -fsS "http://127.0.0.1:$port/assets/theme/guide-theme.css" | grep -q "$1"; }
+cp -R "$REPO/tests/fixtures/themes/plain/shared" "$tmp/theme"
+cp "$REPO/tests/fixtures/themes/plain/mkdocs/theme.yaml" "$tmp/theme/theme.yaml"
+mv "$tmp/theme" "$guide/theme"
+if wait_for 60 served_theme; then pass "a new theme/ is applied"; else failed "new theme/ not served within 60 s"; fi
+sed -i.bak -e 's/#b4325a/#0a7d5c/' "$guide/theme/theme.yaml" && rm -f "$guide/theme/theme.yaml.bak"
+if wait_for 60 served_accent '#0a7d5c'; then pass "a changed theme is applied"; else failed "changed theme not served within 60 s"; fi
+# The same after theme/ was away for a while (another branch, another pack).
+mv "$guide/theme" "$tmp/theme"
+unthemed() { curl -fsS "http://127.0.0.1:$port/index.html" > "$tmp/index.html" && ! grep -q 'assets/theme/guide-theme.css' "$tmp/index.html"; }
+if wait_for 60 unthemed; then pass "a removed theme is gone"; else failed "removed theme still served after 60 s"; fi
+sleep 2     # let the watcher forget the directory
+mv "$tmp/theme" "$guide/theme"
+if wait_for 60 served_theme; then pass "a theme that comes back is applied"; else failed "theme that came back not served within 60 s"; fi
+sleep 2
+sed -i.bak -e 's/#0a7d5c/#7a2f8f/' "$guide/theme/theme.yaml" && rm -f "$guide/theme/theme.yaml.bak"
+if wait_for 60 served_accent '#7a2f8f'; then pass "and its changes are followed"; else failed "change of the returned theme not served within 60 s"; fi
+
 finish

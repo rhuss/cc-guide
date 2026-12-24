@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1484,3 +1485,91 @@ def test_why_citation_of_a_missing_slot_fails(antora):
     write(antora, f"{PAGES}/index.adoc", adoc("You lose events.", "// why:outcome@00000000"))
     found = [v for v in run(antora) if v.rule == "source-ref"]
     assert len(found) == 1 and "no Outcome slot" in found[0].message
+
+
+# --- project theme check (specs/010-theme-packs, T015) ------------------------------------------
+
+THEMES = Path(__file__).resolve().parents[1] / "fixtures" / "themes" / "plain"
+HEADS = {"antora": ('<link rel="stylesheet" href="../_/css/site.css">',
+                    '<link rel="stylesheet" href="../_/theme/guide-theme.css">'),
+         "mkdocs": ('<link rel="stylesheet" href="assets/stylesheets/main.ec1eaa64.min.css">',
+                    '<link rel="stylesheet" href="assets/theme/guide-theme.css">'),
+         "gfm": ('<link rel="stylesheet" href="_assets/page.css" />', "")}
+GOOGLE = '<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto">'
+
+
+@pytest.fixture
+def themed_site(tmp_path):
+    """themed_site(fmt, drop=(), extra="", **changes): a guide with the plain theme and a built
+    shareable view; drop leaves out parts, extra goes into the page's head."""
+    def build(fmt: str, drop: tuple[str, ...] = (), extra: str = "", **changes) -> Path:
+        root = tmp_path / "themed"
+        shutil.copytree(THEMES / "shared", root / "theme")
+        raw = yaml.safe_load((THEMES / fmt / "theme.yaml").read_text())
+        raw.update(changes)
+        write(root, "theme/theme.yaml", yaml.safe_dump(raw))
+        write(root, "guide.yaml", yaml.safe_dump({"schema": 1, "title": "G", "format": fmt, "personas": [
+            {"id": "a", "title": "A", "start": "a"}]}))
+        head, link = HEADS[fmt]
+        site = root / "build" / "site"
+        write(site, "guide/index.html", f"<head>{head}{'' if 'link' in drop else link}{extra}</head>")
+        write(site, "index.html", '<!doctype html><meta http-equiv="refresh" content="0; url=guide/index.html">')
+        write(site, "guide/_exports/index.html", f"<head>{head}</head>")
+        write(site, "_assets/page.css", "" if "mark" in drop else check.project_theme.GFM_MARK)
+        if "files" not in drop:
+            check.project_theme.copy_files(root, site / check.THEME_SITE_DIR[fmt])
+        return root
+    return build
+
+
+def theme_check(root: Path) -> list[str]:
+    return [str(v) for v in check.check_theme_site(root, guidecfg.load_guide(root))]
+
+
+@pytest.mark.parametrize("fmt", sorted(HEADS))
+def test_themed_site_passes(themed_site, fmt):
+    assert theme_check(themed_site(fmt)) == []       # the redirect page and the export are skipped
+
+
+@pytest.mark.parametrize("fmt", ["antora", "mkdocs"])
+def test_page_without_the_theme_stylesheet(themed_site, fmt):
+    assert theme_check(themed_site(fmt, drop=("link",))) == [
+        "build/site/guide/index.html:0: [theme] page does not load the project theme"]
+
+
+def test_gfm_stylesheet_without_the_theme(themed_site):
+    assert theme_check(themed_site("gfm", drop=("mark",))) == [
+        "build/site/_assets/page.css:0: [theme] does not hold the project theme"]
+
+
+@pytest.mark.parametrize("fmt", sorted(HEADS))
+def test_themed_page_with_google_fonts(themed_site, fmt):
+    assert theme_check(themed_site(fmt, extra=GOOGLE)) == [
+        "build/site/guide/index.html:0: [theme] page still loads Google Fonts"]
+
+
+def test_google_fonts_are_fine_without_a_theme_font(themed_site):
+    assert theme_check(themed_site("antora", extra=GOOGLE, fonts={}, pdf={})) == []
+
+
+def test_missing_theme_font(themed_site):
+    root = themed_site("mkdocs")
+    (root / "build/site/assets/theme/fonts/Karla-VF.woff2").unlink()
+    assert theme_check(root) == ["build/site:0: [theme] project theme file missing: fonts/Karla-VF.woff2"]
+
+
+def test_no_theme_and_empty_theme_are_not_checked(themed_site):
+    root = themed_site("antora", drop=("link", "files"), colors={}, fonts={}, stylesheets=[], pdf={})
+    assert theme_check(root) == []
+    shutil.rmtree(root / "theme")
+    assert theme_check(root) == []
+
+
+def test_theme_check_covers_the_internal_view(themed_site):
+    root = themed_site("mkdocs")
+    write(root, "build/site-internal/index.html", f"<head>{HEADS['mkdocs'][0]}</head>")
+    assert theme_check(root) == []
+    data = yaml.safe_load((root / "guide.yaml").read_text())
+    data["internal"] = {"enabled": True}
+    write(root, "guide.yaml", yaml.safe_dump(data))
+    assert "build/site-internal/index.html:0: [theme] page does not load the project theme" in theme_check(root)

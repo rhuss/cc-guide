@@ -250,3 +250,14 @@ def test_scaffold_matches_ds_store_literally(tmp_path):
     (target / "xDS_Store").write_text("mine\n")
     proc = run(REPO / "guide/scripts/scaffold-project.sh", "--format", "antora", "--title", "T", "--in-repo", target)
     assert proc.returncode == 2 and "not a guide project" in proc.stderr
+
+
+def test_gfm_render_script_applies_the_project_theme():
+    # specs/010-theme-packs: an `if` block before the last line, so a guide without a theme
+    # keeps the script's output and exit status.
+    import theme
+    lines = (REPO / "guide/adapters/gfm/scaffold/pandoc/render.sh").read_text().splitlines()
+    assert lines[-4:] == ['if [[ -f "$here/../theme/theme.yaml" ]]; then',
+                          '  uv run --quiet "$here/../tools/guide/theme.py" apply-gfm "$out" --root "$here/.."',
+                          "fi", 'echo "rendered $out"']
+    assert theme.HOOK_RE.search("\n".join(lines))

@@ -1,0 +1,36 @@
+# Fixture: every option of the mkdocs adapter; nothing of the backend's own look remains.
+schema: 1
+adapter: mkdocs
+contract: 1
+scheme: light
+colors:
+  header_background: "#1f2a44"
+  header_text: "#f4f6fb"
+  header_rule: {color: "#d9a441", width: 4}
+  accent: "#b4325a"
+  accent_hover: "#872643"
+  page_background: "#fdfcf8"
+  text: "#1b1f27"
+  code_background: "#eef0f6"
+alternate:
+  header_background: "#101627"
+  header_text: "#e8ecf6"
+  header_rule: none
+  accent: "#f08cab"
+  accent_hover: "#ffb0c8"
+  page_background: "#171c2b"
+  text: "#e3e6ee"
+  code_background: "#222940"
+fonts:
+  heading: {family: Space Grotesk, license: fonts/SpaceGrotesk-OFL.txt, files: [{file: fonts/SpaceGrotesk-VF.woff2, weight: [300, 700], style: normal}]}
+  body: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  code: {family: Space Grotesk, license: fonts/SpaceGrotesk-OFL.txt, files: [{file: fonts/SpaceGrotesk-VF.woff2, weight: [300, 700], style: normal}]}
+stylesheets: [extra.css]
+pdf:
+  band_background: "#1f2a44"
+  band_text: "#f4f6fb"
+  band_rule: {color: "#d9a441", width: 4}
+  accent: "#b4325a"
+  heading_font: heading
+  body_font: body
+  code_font: code

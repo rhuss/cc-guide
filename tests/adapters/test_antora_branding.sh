@@ -588,6 +588,9 @@ for key, prefix, value_of in (("accent_selectors", "accent", lambda e: data["acc
                               ("accent_restore_selectors", "restore", lambda e: e["value"])):
     for entry in data[key]:
         cases.append((f"{prefix}:{entry['selector']}", "css/site.css", recolor(entry["selector"], str(value_of(entry)))))
+for option in data["theme_selectors"].values():
+    for entry in option:
+        cases.append((f"theme:{entry['selector']}", "css/site.css", recolor(entry["selector"], str(entry["value"]))))
 bad = []
 for rid, rel, change in cases:
     lines = branding.check_bundle(mutant(rel, change), contract)

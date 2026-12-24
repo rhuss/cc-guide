@@ -1,0 +1,4 @@
+# Sets nothing: the guide keeps the look of its backend, also when that look changes.
+schema: 1
+adapter: gfm
+contract: 1

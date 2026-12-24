@@ -1,0 +1,32 @@
+# What `branding.theme: neutral` changes, and nothing else: the red rule and the vendored
+# Red Hat fonts. Every other option keeps the look of the pinned UI bundle.
+schema: 1
+adapter: antora
+contract: 1
+scheme: light
+colors:
+  header_rule: {color: "#ee0000", width: 3}
+fonts:
+  heading:
+    family: "Red Hat Display"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatDisplay-VF.woff2, weight: [300, 900], style: normal}
+      - {file: fonts/RedHatDisplay-Italic-VF.woff2, weight: [300, 900], style: italic}
+  body:
+    family: "Red Hat Text"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatText-VF.woff2, weight: [300, 700], style: normal}
+      - {file: fonts/RedHatText-Italic-VF.woff2, weight: [300, 700], style: italic}
+  code:
+    family: "Red Hat Mono"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatMono-VF.woff2, weight: [300, 700], style: normal}
+      - {file: fonts/RedHatMono-Italic-VF.woff2, weight: [300, 700], style: italic}
+pdf:
+  band_rule: {color: "#ee0000", width: 3}
+  heading_font: heading
+  body_font: body
+  code_font: code

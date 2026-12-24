@@ -28,6 +28,18 @@
 // draws a red rule under the title band. A missing font file stops the print with the
 // same "branding output missing" message. Without the theme the print CSS is unchanged.
 //
+// Project theme (theme/theme.yaml, specs/010-theme-packs): the site build writes the
+// theme's PDF values to build/theme/theme.json (tools/guide/theme.py): the band's
+// background, text color, and rule, the link color, and the fonts for headings, body text,
+// and code. A value the theme leaves out keeps today's styling. A guide without a logo gets
+// a band with its title when the theme sets a band background; without a text color of its
+// own, the title is white, or black on a band that is too light for white. Without that output the
+// print stops with "theme output missing; run make check"; without a theme nothing changes.
+//
+// CC_GUIDE_TITLE_IMAGE=<absolute path> also writes the title page to that PNG file, before
+// a broken link or image can stop the print. Only the theme preview (tools/guide/themepreview.py)
+// sets it; the PDF is the same with and without it.
+//
 // Page detection: --page-heading selects the heading that starts each guide page and
 // --section-heading the navigation section headings. Without them the Antora
 // html-single structure is detected (section = .sect1 > h2, page = .sect2 > h3);
@@ -37,7 +49,7 @@
 // behind: the PDF is written to a temporary file and renamed at the end); 2 usage.
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const USAGE = 'usage: print-pdf.mjs --html <file> --guide-root <dir> --view shareable|internal --out <file.pdf> '
@@ -264,13 +276,16 @@ function transformDocument(args) {
   // Title page and table of contents.
   const meta = args.meta;
   const titlePage = doc.createElement('section');
-  titlePage.className = meta.brand ? 'guide-title-page guide-branded' : 'guide-title-page';
+  titlePage.className = meta.brand || meta.bandTitle ? 'guide-title-page guide-branded' : 'guide-title-page';
   // meta.brand.src is a base64 data URL and meta.brand.alt is already escaped.
+  // meta.bandTitle (a project theme with a band, a guide without a logo): the band holds
+  // the title itself.
   const band = meta.brand
-    ? `<div class="guide-brand-band"><img src="${meta.brand.src}" alt="${meta.brand.alt}"></div>` : '';
+    ? `<div class="guide-brand-band"><img src="${meta.brand.src}" alt="${meta.brand.alt}"></div>`
+    : meta.bandTitle ? `<div class="guide-brand-band"><h1>${meta.title}</h1></div>` : '';
   const rows = meta.sources.map((s) => `<li><strong>${s.id}</strong>${s.ref ? ` (ref ${s.ref})` : ''}`
     + `<br><a href="${s.url}">${s.url}</a><br>commit <code>${s.commit}</code></li>`).join('');
-  titlePage.innerHTML = `${band}<h1>${meta.title}</h1>`
+  titlePage.innerHTML = `${band}${meta.bandTitle ? '' : `<h1>${meta.title}</h1>`}`
     + `<div class="guide-baseline">Verified against the baseline captured on ${meta.captured}</div>`
     + `<div class="guide-sources-label">Pinned sources</div><ul class="guide-sources">${rows}</ul>`
     + (meta.internal ? '<div class="guide-internal-banner">INTERNAL: this document includes the internal part of the guide. '
@@ -335,6 +350,119 @@ h1, h2, h3, h4, h5, h6, .guide-title-page h1 { font-weight: 500 !important; }
 `;
 }
 
+const COLOR = /^#[0-9a-f]{6}$/;
+const FONT_FORMATS = { '.woff2': 'woff2', '.woff': 'woff', '.ttf': 'truetype', '.otf': 'opentype' };
+
+// The PDF values of the project theme (build/theme/theme.json), or null without a theme and
+// for one that sets no PDF value. Everything that reaches CSS is matched against its form.
+function readTheme(root) {
+  if (!existsSync(join(root, 'theme', 'theme.yaml'))) return null;
+  let info;
+  try {
+    info = JSON.parse(readFileSync(join(root, 'build', 'theme', 'theme.json'), 'utf8'));
+  } catch {
+    throw new Error('theme output missing; run make check');
+  }
+  const bad = () => { throw new Error('theme output not usable (build/theme/theme.json); run make check'); };
+  const color = (value) => (value == null ? null : COLOR.test(value) ? value : bad());
+  const band = info.band || {};
+  const rule = band.rule ? { color: color(band.rule.color) || bad(), width: Number.isInteger(band.rule.width) ? band.rule.width : bad() } : null;
+  const fonts = {};
+  for (const role of ['heading', 'body', 'code']) {
+    const font = (info.fonts || {})[role];
+    if (!font) { fonts[role] = null; continue; }
+    if (typeof font.family !== 'string' || /["'\\\n\r]/.test(font.family) || !Array.isArray(font.faces) || !font.faces.length) bad();
+    for (const f of font.faces) {
+      if (!['normal', 'italic'].includes(f.style) || !Array.isArray(f.weight) || !f.weight.every(Number.isInteger)
+          || !FONT_FORMATS[extname(String(f.file)).toLowerCase()]) bad();
+      if (!existsSync(f.file)) throw new Error(`theme font missing: ${f.file}; run make check`);
+    }
+    fonts[role] = font;
+  }
+  const theme = { background: color(band.background), text: color(band.text), rule, accent: color(info.accent), fonts };
+  const used = theme.background || theme.text || rule || theme.accent || fonts.heading || fonts.body || fonts.code;
+  return used ? theme : null;
+}
+
+// Every font file of a theme once, with the weight to load it with (400, or the closest one
+// the file has, so that each file of a static family is asked for).
+function themeFaces(theme) {
+  const faces = new Map();
+  for (const font of Object.values(theme.fonts)) {
+    for (const f of font ? font.faces : []) {
+      const [first, last] = f.weight;
+      faces.set(JSON.stringify([font.family, f]), { ...f, family: font.family, load: Math.min(Math.max(400, first), last) });
+    }
+  }
+  return [...faces.values()];
+}
+
+// Load every font file of a theme; returns one line per file that does not load.
+function loadThemeFaces(page, theme) {
+  return page.evaluate(async (faces) => {
+    const timeout = () => new Promise((_, reject) => setTimeout(() => reject(new Error('timed out after 15 s')), 15000));
+    const results = await Promise.allSettled(faces.map((f) => Promise.race([
+      document.fonts.load(`${f.style} ${f.load} 16px "${f.family}"`), timeout()])));
+    return results.map((r, i) => {
+      const name = `${faces[i].family} ${faces[i].style} (${faces[i].file})`;
+      if (r.status === 'rejected') return `${name}: ${r.reason && r.reason.message ? r.reason.message : r.reason}`;
+      return r.value.length ? null : `${name}: no matching @font-face`;
+    }).filter(Boolean);
+  }, themeFaces(theme));
+}
+
+// The title page as a PNG file at the width of the printed page. The viewport is put back:
+// the PDF has its own layout, but nothing else may depend on this image.
+async function writeTitleImage(page, theme, file) {
+  const viewport = page.viewportSize();
+  await page.emulateMedia({ media: 'print' });
+  await page.setViewportSize({ width: 794, height: 1123 });       // A4 at 96 dpi
+  if (theme) await loadThemeFaces(page, theme);
+  await page.evaluate(() => Promise.race([
+    Promise.allSettled(Array.from(document.querySelectorAll('.guide-title-page img')).map((i) => i.decode())),
+    new Promise((done) => setTimeout(done, 15000)),
+  ]));
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator('.guide-title-page').screenshot({ path: file });
+  await page.setViewportSize(viewport);
+}
+
+// White, the color of the logo on today's band, or black where white misses a contrast of
+// 4.5:1 (WCAG 2). One of the two always reaches it.
+function readableOn(background) {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(background.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? '#ffffff' : '#000000';
+}
+
+// Print CSS for a project theme, with the rules of neutralCss for the fonts. stock holds the
+// computed heading and code fonts from before: a theme that sets only the body font leaves
+// them as they are, although `body *` reaches every element. Links and spans inside a heading
+// get the body font, as with neutralCss (a known limit, docs/themes.md).
+function themeCss(theme, stock) {
+  const css = themeFaces(theme).map((f) => `@font-face { font-family: "${f.family}"; `
+    + `src: url("${pathToFileURL(f.file).href}") format("${FONT_FORMATS[extname(f.file).toLowerCase()]}"); `
+    + `font-weight: ${f.weight[0]} ${f.weight[1]}; font-style: ${f.style}; }`);
+  const { heading, body, code } = theme.fonts;
+  const headings = 'h1, h2, h3, h4, h5, h6';
+  const title = '.guide-title-page, .guide-title-page *, .guide-toc, .guide-toc *';
+  if (body) css.push(`body, body * { font-family: "${body.family}", sans-serif !important; }`);
+  if (heading) css.push(`${headings}, ${title} { font-family: "${heading.family}", sans-serif !important; }`);
+  else if (body) {
+    css.push(`${headings} { font-family: ${stock.heading} !important; }`);
+    css.push(`${title} { font-family: Helvetica, Arial, sans-serif !important; }`);
+  }
+  if (code) css.push(`pre, pre *, code, kbd, samp { font-family: "${code.family}", monospace !important; }`);
+  else if (body || heading) css.push(`pre, pre *, code, kbd, samp { font-family: ${stock.code} !important; }`);
+  if (heading) css.push(`${headings}, .guide-title-page h1 { font-weight: 500 !important; }`);
+  if (theme.accent) css.push(`a, .md-typeset a { color: ${theme.accent} !important; }`);
+  if (theme.background) css.push(`.guide-brand-band { background: ${theme.background} !important; }`);
+  if (theme.rule) css.push(`.guide-brand-band { border-bottom: ${theme.rule.width}px solid ${theme.rule.color} !important; }`);
+  const text = theme.text || (theme.background ? readableOn(theme.background) : '#ffffff');
+  css.push(`.guide-brand-band h1 { margin: 0; color: ${text} !important; }`);
+  return css.join('\n');
+}
+
 // The rendered logo and alt text of a branded guide (build/branding/<view>/branding.json),
 // and for the neutral theme the vendored font directory and faces.
 function readBrand(root, view) {
@@ -378,8 +506,11 @@ async function main() {
   const internal = opts.view === 'internal';
   const title = String(guide.title || 'Guide');
   const captured = baseline.captured instanceof Date ? baseline.captured.toISOString().slice(0, 10) : String(baseline.captured || '');
+  const theme = readTheme(root);
+  const brand = guide.branding == null ? null : readBrand(root, opts.view);
   const meta = {
-    brand: guide.branding == null ? null : readBrand(root, opts.view),
+    brand,
+    bandTitle: Boolean(theme && theme.background && !brand),
     title: escapeHtml(title),
     captured: escapeHtml(captured),
     internal,
@@ -403,9 +534,24 @@ async function main() {
     await page.goto(pathToFileURL(html).href, { waitUntil: 'load', timeout: 120000 });
     await page.addStyleTag({ content: PRINT_CSS });
     if (meta.brand && meta.brand.neutral) await page.addStyleTag({ content: neutralCss(meta.brand) });
+    if (theme) {
+      // Material's screen styles (and the theme's own) must not reach the computed fonts.
+      await page.emulateMedia({ media: 'print' });
+      const stock = await page.evaluate(() => {
+        const font = (sel, fallback) => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).fontFamily : fallback;
+        };
+        return { heading: font('h1, h2, h3', 'inherit'), code: font('pre, code', 'monospace') };
+      });
+      await page.addStyleTag({ content: themeCss(theme, stock) });
+    }
     const result = await page.evaluate(transformDocument, {
       meta, pageHeading: opts.pageHeading || null, sectionHeading: opts.sectionHeading || null, hide: opts.hide || null,
     });
+    if (process.env.CC_GUIDE_TITLE_IMAGE && result.pages > 0) {
+      await writeTitleImage(page, theme, resolve(process.env.CC_GUIDE_TITLE_IMAGE));
+    }
     if (result.errors.length) {
       const msg = result.errors.map((e) => `  ${e}`).join('\n');
       if (!opts.allowBrokenLinks || result.pages === 0) throw new Error(`the print document has problems:\n${msg}`);
@@ -443,6 +589,11 @@ async function main() {
       if (failed.length) {
         throw new Error(`vendored fonts failed to load: ${failed.join('; ')}; refresh the toolkit and run make check`);
       }
+      await page.evaluate(() => document.fonts.ready);
+    }
+    if (theme && themeFaces(theme).length) {
+      const failed = await loadThemeFaces(page, theme);
+      if (failed.length) throw new Error(`theme fonts failed to load: ${failed.join('; ')}`);
       await page.evaluate(() => document.fonts.ready);
     }
     const label = escapeHtml(title) + (internal ? ' &middot; INTERNAL: do not share outside the internal audience' : '');

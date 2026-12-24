@@ -11,7 +11,7 @@ The method comes from building the [Secure Agent Workspace](https://github.com/v
 | Command | What it does |
 |---|---|
 | `/guide:create` | Interview, scaffold, pin sources, plan, write and review every page, final review, run summary |
-| `/guide:evolve` | Drift report against the baseline, targeted page updates with the same reviews, new baseline written last; `--check` reports drift only, `--adopt` brings in an existing guide, `--pages` and `--visuals` add GitHub Pages or captured visuals; `--help` explains the modes, the guide setups, and where to run it, without checking anything |
+| `/guide:evolve` | Drift report against the baseline, targeted page updates with the same reviews, new baseline written last; `--check` reports drift only, `--adopt` brings in an existing guide, `--pages` and `--visuals` add GitHub Pages or captured visuals, `--theme` gives the guide another look; `--help` explains the modes, the guide setups, and where to run it, without checking anything |
 | `/guide:preview` | Build and serve the guide locally with live reload; shareable or internal view |
 | `/guide:export` | One PDF of the whole guide with a title page, linked table of contents, and page numbers |
 | `/guide:upstream` | Re-verify collected source problems on the current default branch, group them into at most five clusters per repository, then file one issue per cluster (only what you approve) or, with speckit-spex, write spec-kit brainstorm documents |
@@ -104,6 +104,7 @@ inputs.yaml           references and checksums of transcripts and notes (never t
 findings/upstream.yaml  problems found in the sources and their filing status
 runs/<run-id>.md      rulings, review statistics, and findings of each run
 tools/guide/          the vendored toolkit (checks, drift, leak check, PDF printer, capture environment)
+theme/                colors, fonts, and PDF values of the guide (optional)
 visuals.yaml          capture recipe of the captured visuals (optional); sidecars and seed data in visuals/
 <adapter content>     pages, partials, images, diagram sources
 ```
@@ -111,6 +112,8 @@ visuals.yaml          capture recipe of the captured visuals (optional); sidecar
 The toolkit lives in the guide project so the scheduled drift check (`.github/workflows/guide-drift.yml`, opt-in) runs in CI without Claude Code.
 
 Guides about tools with a web UI or colored CLI output can show what the reader will see. Captured visuals are screenshots and rendered terminal output that `make visuals` produces from a committed recipe (`visuals.yaml`) in throwaway podman containers: annotated and cropped web UI screenshots, and self-contained SVGs of CLI output with colors and a neutral prompt. Host names, user names, home paths, and token-shaped strings are redacted before any image or sidecar is written. Every visual has a text sidecar, so checks and page reviews verify it without looking at the image, and `make visuals-drift` reports when the tool's UI or output changed. podman is needed only for these two targets. See [`guide/docs/visuals.md`](guide/docs/visuals.md); `/guide:evolve --visuals` adds visuals to an existing guide.
+
+A guide can have its own colors and fonts, in the site and in the PDF. You write a project theme (`theme/theme.yaml`) or pick a theme pack when you create the guide, and `/guide:evolve --theme` switches or updates it later. The plugin ships two packs; others come from a central catalog. Fonts are part of the guide, and builds need neither the catalog nor a model. See [`guide/docs/themes.md`](guide/docs/themes.md).
 
 Antora and MkDocs guides can also opt into GitHub Pages: `/guide:create` then installs `.github/workflows/guide-pages.yml`, which builds the shareable view, runs the leak check, and publishes it at `https://<owner>.github.io/<repo>/` with no separate pages repository or branch. Existing Antora and MkDocs guides, also ones kept in a subdirectory of a code repository, get the same workflow with `/guide:evolve --pages`. `/guide:create` can also add a new Antora or MkDocs guide to a subdirectory of an existing repository (for example `docs/guide/`), leaving the README untouched.
 

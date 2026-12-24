@@ -1,0 +1,85 @@
+# Publish the catalog: on a version tag, check and build every pack, write index.json, one
+# archive per pack, and the preview images, and attach them to the release. cc-guide reads the latest release.
+name: release catalog
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # The cc-guide release whose adapters and checks the packs must pass.
+  CC_GUIDE_REF: v0.8.0
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalog
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: rhuss/cc-guide
+          ref: ${{ env.CC_GUIDE_REF }}
+          path: cc-guide
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install pandoc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+
+      - name: Check and build every pack
+        working-directory: catalog
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          fail=0
+          for pack in packs/*/; do
+            echo "== $pack"
+            uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py check "$pack" --build || fail=1
+          done
+          exit "$fail"
+
+  # Only this job may write, and it builds nothing: the index is made from the files alone.
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalog
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: rhuss/cc-guide
+          ref: ${{ env.CC_GUIDE_REF }}
+          path: cc-guide
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Write the index, the archives, and the previews
+        working-directory: catalog
+        run: uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py index packs --out "$RUNNER_TEMP/catalog"
+
+      - name: Attach them to the release
+        working-directory: catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" "$RUNNER_TEMP"/catalog/* --verify-tag --title "$TAG" --generate-notes

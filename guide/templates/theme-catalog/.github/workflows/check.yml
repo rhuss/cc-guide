@@ -1,0 +1,68 @@
+# Check every theme pack a pull request changes: the files, the manifest, the design intent,
+# and a build of the sample guide for each native and mapped backend.
+# A pack is untrusted input: the job has a read-only token, uses no secrets, and never runs
+# anything from the pack.
+name: check packs
+
+on:
+  pull_request:
+    paths: ["packs/**", ".github/workflows/check.yml"]
+
+permissions:
+  contents: read
+
+env:
+  # The cc-guide release whose adapters and checks the packs must pass.
+  CC_GUIDE_REF: v0.8.0
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalog
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: rhuss/cc-guide
+          ref: ${{ env.CC_GUIDE_REF }}
+          path: cc-guide
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install pandoc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pandoc
+
+      - name: Check the changed packs
+        working-directory: catalog
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          # Files first: a failure inside <(...) would pass unnoticed.
+          git diff -z --name-only "$BASE...HEAD" -- packs/ > "$RUNNER_TEMP/changed"
+          tr '\0' '\n' < "$RUNNER_TEMP/changed" | awk -F/ 'NF > 2 { print $2 }' | sort -u > "$RUNNER_TEMP/packs"
+          fail=0
+          while IFS= read -r name; do
+            if [ ! -d "packs/$name" ]; then
+              echo "packs/$name: removed"
+              continue
+            fi
+            echo "== packs/$name"
+            uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py check "packs/$name" --build || fail=1
+          done < "$RUNNER_TEMP/packs"
+          exit "$fail"
+
+      - name: Build the index of all packs
+        working-directory: catalog
+        run: uv run --no-config --quiet ../cc-guide/guide/toolkit/themepack.py index packs --out "$RUNNER_TEMP/catalog"

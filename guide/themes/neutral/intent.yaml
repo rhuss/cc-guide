@@ -1,0 +1,33 @@
+schema: 1
+description: >
+  A sober look for technical guides. The header is a black bar with white text, closed by a
+  thin red rule, which is the only decoration. Pages are white with near-black text, blue
+  links, and light gray code blocks and sidebars, set in the Red Hat fonts.
+scheme: light
+colors:
+  header_background: "#151515"
+  header_text: "#ffffff"
+  accent: "#0066cc"
+  rule: {color: "#ee0000", width: 3}
+  page_background: "#ffffff"
+  text: "#151515"
+  surface: "#f2f2f2"
+fonts:
+  heading:
+    family: "Red Hat Display"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatDisplay-VF.woff2, weight: [300, 900], style: normal}
+      - {file: fonts/RedHatDisplay-Italic-VF.woff2, weight: [300, 900], style: italic}
+  body:
+    family: "Red Hat Text"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatText-VF.woff2, weight: [300, 700], style: normal}
+      - {file: fonts/RedHatText-Italic-VF.woff2, weight: [300, 700], style: italic}
+  code:
+    family: "Red Hat Mono"
+    license: fonts/OFL.txt
+    files:
+      - {file: fonts/RedHatMono-VF.woff2, weight: [300, 700], style: normal}
+      - {file: fonts/RedHatMono-Italic-VF.woff2, weight: [300, 700], style: italic}

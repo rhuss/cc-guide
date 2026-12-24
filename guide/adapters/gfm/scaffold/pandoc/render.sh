@@ -41,4 +41,8 @@ if [[ ! -f "$out/index.html" ]]; then
     fi
   done
 fi
+# The project theme (theme/theme.yaml): its CSS, fonts, and PDF values.
+if [[ -f "$here/../theme/theme.yaml" ]]; then
+  uv run --quiet "$here/../tools/guide/theme.py" apply-gfm "$out" --root "$here/.."
+fi
 echo "rendered $out"

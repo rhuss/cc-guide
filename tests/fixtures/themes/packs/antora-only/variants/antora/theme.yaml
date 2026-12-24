@@ -1,0 +1,19 @@
+schema: 1
+adapter: antora
+contract: 1
+scheme: light
+colors:
+  header_background: "#12372a"
+  header_text: "#ffffff"
+  header_rule: none
+  accent: "#1b6b4a"
+  accent_hover: "#145038"
+  sidebar_background: "#eef4f0"
+fonts:
+  heading: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  body: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  code: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+pdf:
+  heading_font: heading
+  body_font: body
+  code_font: code

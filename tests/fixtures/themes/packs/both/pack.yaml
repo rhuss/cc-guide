@@ -1,0 +1,10 @@
+schema: 1
+name: both
+title: Both Backends
+description: Warm dark header with a coral accent.
+version: 1.2.0
+author: Fixture Author
+license: Apache-2.0 AND OFL-1.1
+backends:
+  antora: {contract: 1, variant: native, preview: previews/antora.png}
+  mkdocs: {contract: 1, variant: mapped, preview: previews/mkdocs.png}

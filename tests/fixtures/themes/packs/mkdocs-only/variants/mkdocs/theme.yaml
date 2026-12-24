@@ -1,0 +1,18 @@
+schema: 1
+adapter: mkdocs
+contract: 1
+scheme: light
+colors:
+  header_background: "#4a1942"
+  header_text: "#ffffff"
+  accent: "#7a2a6d"
+  accent_hover: "#5c2052"
+  code_background: "#f5eff4"
+fonts:
+  heading: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  body: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  code: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+pdf:
+  heading_font: heading
+  body_font: body
+  code_font: code

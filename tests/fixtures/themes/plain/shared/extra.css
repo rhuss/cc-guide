@@ -1,0 +1,2 @@
+/* The author's own rule, with a local image. */
+hr { height: 8px; border: 0; background: url(img/dots.svg) repeat-x; }

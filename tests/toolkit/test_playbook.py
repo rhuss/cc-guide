@@ -1,3 +1,5 @@
+import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -338,3 +340,61 @@ def test_neutral_guide_renders_through_playbook_cli(repo):
     logo = (ui / "img" / "logo-guide.svg").read_text()
     assert "<text" not in logo and "<path" in logo
     assert (ui / "css" / "theme-neutral.css").is_file()
+
+
+# --- project themes (specs/010-theme-packs) ------------------------------------------------
+
+THEMES = TOOLKIT.parent.parent / "tests" / "fixtures" / "themes" / "plain"
+
+
+def add_theme(root: Path, text: str | None = None) -> None:
+    shutil.copytree(THEMES / "shared", root / "theme")
+    (root / "theme" / "theme.yaml").write_text(text or (THEMES / "antora" / "theme.yaml").read_text())
+    if not (root / "guide.yaml").is_file():
+        (root / "guide.yaml").write_text("schema: 1\ntitle: G\nformat: antora\n")
+
+
+def test_theme_without_branding_generates_a_playbook(repo):
+    add_theme(repo)
+    out = playbook.path(repo)
+    data = yaml.safe_load(out.read_text())
+    assert out == repo / "build" / "playbook.yml" and "(project theme)" in out.read_text().splitlines()[0]
+    assert data["ui"]["supplemental_files"] == str(repo / "build" / "branding" / "shareable" / "ui")
+    assert "keys" not in data["site"] and data["output"]["clean"] is True
+    assert (repo / "build" / "branding" / "shareable" / "ui" / "theme" / "guide-theme.css").is_file()
+    assert json.loads((repo / "build" / "theme" / "theme.json").read_text())["accent"] == "#b4325a"
+
+
+def test_theme_with_branding(repo):
+    (repo / "guide.yaml").write_text("schema: 1\ntitle: G\nformat: antora\nbranding: {wordmark: Guide}\n")
+    add_theme(repo)
+    data = yaml.safe_load(playbook.path(repo, internal=True).read_text())
+    assert data["site"]["keys"] == {"navbar_logo": "guide"}
+    assert data["ui"]["supplemental_files"].endswith("build/branding/internal/ui")
+
+
+def test_invalid_theme_stops_with_its_lines(repo, capsys):
+    add_theme(repo)
+    (repo / "theme" / "helper.js").write_text("")
+    with pytest.raises(playbook.BrandingProblems) as err:
+        playbook.path(repo)
+    assert err.value.lines == ["theme/helper.js: file type not allowed in a theme"]
+    assert not (repo / "build").exists()
+    assert playbook.main(["path", "--root", str(repo)]) == 1
+    assert "theme/helper.js: file type not allowed in a theme" in capsys.readouterr().err
+
+
+def test_theme_warnings_go_to_stderr(repo, capsys):
+    add_theme(repo, (THEMES / "antora" / "theme.yaml").read_text().replace('text: "#1b1f27"', 'text: "#888888"', 1))
+    playbook.path(repo)
+    assert "theme/theme.yaml:colors.text: warning: contrast" in capsys.readouterr().err
+
+
+def test_theme_that_sets_nothing_uses_site_yml(repo):
+    add_theme(repo, "schema: 1\nadapter: antora\ncontract: 1\n")
+    assert playbook.path(repo) == repo / "site.yml"
+    assert (repo / "build" / "theme" / "theme.json").is_file()
+
+
+def test_no_theme_writes_nothing(repo):
+    assert playbook.path(repo) == repo / "site.yml" and not (repo / "build").exists()

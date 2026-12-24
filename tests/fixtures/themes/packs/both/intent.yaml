@@ -1,0 +1,24 @@
+schema: 1
+description: >
+  Warm dark header with a coral accent. Used by the cc-guide tests.
+scheme: light
+colors:
+  header_background: "#2b1d1a"
+  header_text: "#ffffff"
+  accent: "#a83a26"
+  rule: none
+  page_background: "#ffffff"
+  text: "#1f1a18"
+  surface: "#f6f1ee"
+alternate:
+  header_background: "#1a1210"
+  header_text: "#f7ece8"
+  accent: "#ff9e8a"
+  rule: none
+  page_background: "#201816"
+  text: "#efe6e2"
+  surface: "#2c211e"
+fonts:
+  heading: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  body: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  code: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}

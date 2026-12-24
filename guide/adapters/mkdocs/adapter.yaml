@@ -57,3 +57,23 @@ preview_port: 8000
 # Branding keys this adapter supports (specs/002-antora-branding/data-model.md, adapter
 # branding capability): none, so a guide.yaml `branding` block fails validation.
 branding: []
+
+# Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
+# from a theme pack's design intent: `from` names the intent role, `shade` a channel
+# factor, `contrast` the option it must be readable on (for a background: the option that
+# must be readable on it), `default` today's color of the
+# Material default palette. A theme works only with the same `contract` number.
+# `default_dark` is the same for a dark scheme, from Material's `slate` (an unset link color
+# is the one tools/guide/mkdocs_macros.py sets). `alternate: true`: a theme may describe a second scheme (light and dark with a toggle).
+theme:
+  contract: 1
+  alternate: true
+  colors:
+    header_background: {from: header_background, default: "#4051b5", default_dark: "#4051b5"}
+    header_text: {from: header_text, contrast: header_background, default: "#ffffff", default_dark: "#ffffff"}
+    header_rule: {type: rule, from: rule, default: none, default_dark: none}
+    accent: {from: accent, contrast: page_background, default: "#4051b5", default_dark: "#5488e8"}
+    accent_hover: {from: accent, shade: 0.75, default: "#526cfe", default_dark: "#526cfe"}
+    page_background: {from: page_background, default: "#ffffff", default_dark: "#1e2129"}
+    text: {from: text, contrast: page_background, default: "#212121", default_dark: "#bfc1c6"}
+    code_background: {from: surface, contrast: text, default: "#f5f5f5", default_dark: "#272a35"}

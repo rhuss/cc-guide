@@ -1,0 +1,16 @@
+schema: 1
+description: >
+  Deep green header for Antora guides. Used by the cc-guide tests.
+scheme: light
+colors:
+  header_background: "#12372a"
+  header_text: "#ffffff"
+  accent: "#1b6b4a"
+  rule: none
+  page_background: "#ffffff"
+  text: "#17211d"
+  surface: "#eef4f0"
+fonts:
+  heading: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  body: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
+  code: {family: Karla, license: fonts/Karla-OFL.txt, files: [{file: fonts/Karla-VF.woff2, weight: [200, 800], style: normal}]}
