@@ -465,3 +465,30 @@ def test_versions_with_theme_packs():
     versions += [p["version"] for p in json.loads((root / ".claude-plugin/marketplace.json").read_text())["plugins"]]
     assert len(set(versions)) == 1 and tuple(map(int, versions[0].split("."))) >= (0, 8, 0)
     assert _toolkit_version() >= (0, 10, 0)
+
+
+COMMANDS = ("create", "evolve", "export", "preview", "upstream", "validate")
+
+
+@pytest.mark.parametrize("name", COMMANDS)
+def test_command_names_the_files_of_its_own_skill(name):
+    """A command and its skill share the name guide:<name>, so the Skill tool can answer that
+    the skill is already loaded and hand over neither its text nor its base directory. The
+    command therefore names both; without that, a session looks for the skill on disk and may
+    follow another installed version of the plugin."""
+    text = (GUIDE / "commands" / f"{name}.md").read_text()
+    body = text.split("---\n", 2)[2]
+    base = "${CLAUDE_PLUGIN_ROOT}/skills/" + name
+    assert f"`{base}/SKILL.md`" in body
+    assert f"`{base}`" in body
+    assert "already loaded" in body
+    assert (GUIDE / "skills" / name / "SKILL.md").is_file()
+
+
+def test_every_command_is_covered():
+    assert sorted(p.stem for p in (GUIDE / "commands").glob("*.md")) == sorted(COMMANDS)
+
+
+def test_opencode_commands_do_not_use_the_claude_plugin_root():
+    for path in (GUIDE / "opencode" / "command").glob("*.md"):
+        assert "CLAUDE_PLUGIN_ROOT" not in path.read_text(), path.name
