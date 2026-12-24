@@ -231,16 +231,18 @@ def _native_files(pack: Pack, fmt: str) -> dict[str, bytes]:
     return files
 
 
+def _intent_font_files(pack: Pack) -> dict[str, bytes]:
+    """The fonts and licenses the pack's design intent names."""
+    return {rel: (pack.path / rel).read_bytes() for font in pack.intent["fonts"].values()
+            for rel in (font.license, *(face.file for face in font.files))}
+
+
 def _mapped_files(pack: Pack, adapter: AdapterTheme) -> tuple[dict[str, bytes], list[Gap]]:
     """The project theme an adapter maps the pack's intent to, with its fonts and licenses."""
     if pack.intent is None:
         raise PackError(f"{pack.manifest.name}: no variant and no design intent for {adapter.format}")
     mapped, gaps = project_theme.map_intent(pack.intent, adapter)
-    files = {"theme.yaml": project_theme.dump(mapped).encode()}
-    for font in mapped.fonts.values():
-        for rel in (font.license, *(face.file for face in font.files)):
-            files[rel] = (pack.path / rel).read_bytes()
-    return files, gaps
+    return {"theme.yaml": project_theme.dump(mapped).encode(), **_intent_font_files(pack)}, gaps
 
 
 def _write_files(files: dict[str, bytes], dest: Path) -> None:
@@ -296,6 +298,17 @@ def _variant_problems(pack: Pack, fmt: str, backend: Backend, states: dict[str, 
     return []
 
 
+def _intent_problems(pack: Pack) -> Pairs:
+    """Fonts that would lose their license: adopting a pack through its intent copies only the
+    files the intent names. This concerns every pack, because a format it has no variant for
+    adopts it this way, declared or not."""
+    fonts = pack.intent["fonts"].values() if pack.intent else []
+    alone = {face.file for font in fonts for face in font.files
+             if PurePosixPath(face.file).parent != PurePosixPath(font.license).parent}
+    return [("intent.yaml:fonts", f"font {PurePosixPath(file).name} has no license file next to it that the intent names")
+            for file in sorted(alone)]
+
+
 def _file_problems(path: Path) -> Pairs:
     """Problems of a pack's files. A variant may refer to shared fonts, so its references and
     licenses are left out here: they are checked on the files adoption would copy."""
@@ -323,6 +336,8 @@ def check_pack(path: Path, build: bool = False) -> tuple[Pairs, dict[str, str]]:
         for rel in project_theme._walk(path / "variants")[0]:
             if PurePosixPath(rel).parts[0] not in native or len(PurePosixPath(rel).parts) == 1:
                 problems.append((f"variants/{project_theme.printable(rel)}", f"not part of a variant {MANIFEST} declares native"))
+        if not problems:                # else the fonts themselves may be the problem
+            problems += _intent_problems(pack)
         for fmt, backend in pack.manifest.backends.items():
             image = path / backend.preview
             if message := _preview_problem(image.read_bytes(), image.suffix.lower()):

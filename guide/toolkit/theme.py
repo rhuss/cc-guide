@@ -1075,12 +1075,14 @@ def closest_face(font: Font, weight: int) -> Face:
     return min(faces, key=lambda f: max(f.weight[0] - weight, weight - f.weight[1], 0))
 
 
-def _have_fonttools() -> bool:
+def _have_fonttools(files: list[str]) -> bool:
+    """Whether fontTools can read these font files here. For WOFF2 it needs brotli, which is
+    missing in a MkDocs environment where another package brought plain fontTools."""
     try:
-        import fontTools.ttLib  # noqa: F401
+        from fontTools.ttLib import woff2
     except ImportError:
         return False
-    return True
+    return woff2.haveBrotli or not any(PurePosixPath(file).suffix.lower() == ".woff2" for file in files)
 
 
 def _characters(path: Path) -> set[int] | None:
@@ -1101,11 +1103,12 @@ def glyph_problems(root: Path) -> Pairs:
     theme = load(root)
     if not theme.fonts:
         return []
-    if not _have_fonttools():
+    files = sorted({face.file for font in theme.fonts.values() for face in font.files})
+    if not _have_fonttools(files):
         return _glyphs_with_uv(root)
     problems: Pairs = []
     characters: dict[str, set[int]] = {}
-    for file in sorted({face.file for font in theme.fonts.values() for face in font.files}):
+    for file in files:
         found = _characters(root / THEME_DIR / file)
         if found is None:
             problems.append((f"{THEME_DIR}/{file}", "not a readable font"))

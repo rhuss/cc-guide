@@ -685,10 +685,21 @@ def test_glyph_check_without_fonttools_runs_the_script(tmp_path, monkeypatch):
         calls.append(cmd)
         return real([sys.executable, *cmd[3:]], **kwargs)
 
-    monkeypatch.setattr(theme, "_have_fonttools", lambda: False)
+    monkeypatch.setattr(theme, "_have_fonttools", lambda files: False)
     monkeypatch.setattr(theme.subprocess, "run", run)
     assert theme.glyph_problems(root) == expected
     assert calls == [["uv", "run", "--quiet", str(Path(theme.__file__).resolve()), "glyphs", "--root", str(root)]]
+
+
+def test_fonttools_without_brotli_is_not_enough_for_woff2(tmp_path, monkeypatch):
+    # A guide's own environment may have plain fontTools, which finds every WOFF2 file broken.
+    from fontTools.ttLib import woff2
+    root = make_guide(tmp_path)
+    assert theme._have_fonttools(["fonts/a.woff2"])
+    monkeypatch.setattr(woff2, "haveBrotli", False)
+    assert theme._have_fonttools(["fonts/a.ttf", "fonts/b.otf", "fonts/c.woff"])      # these need no uv
+    monkeypatch.setattr(theme, "_glyphs_with_uv", lambda guide: [("asked", str(guide))])
+    assert theme.glyph_problems(root) == [("asked", str(root))]
 
 
 def test_glyph_check_that_cannot_run_is_a_problem(tmp_path, monkeypatch):
@@ -697,7 +708,7 @@ def test_glyph_check_that_cannot_run_is_a_problem(tmp_path, monkeypatch):
     def run(*args, **kwargs):
         raise FileNotFoundError("uv")
 
-    monkeypatch.setattr(theme, "_have_fonttools", lambda: False)
+    monkeypatch.setattr(theme, "_have_fonttools", lambda files: False)
     monkeypatch.setattr(theme.subprocess, "run", run)
     assert theme.glyph_problems(root) == [("theme/theme.yaml", "cannot check the fonts (uv)")]
 

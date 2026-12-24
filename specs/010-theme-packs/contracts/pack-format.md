@@ -53,6 +53,7 @@ Exit 0 and one line per backend (`<backend>: native|mapped|drafted (missing: ...
 - a missing or malformed manifest or intent field, or a name that differs from the directory;
 - a missing preview image, one of more than 2 MB, and an SVG preview that refers to another file (the catalog publishes a preview on its own);
 - everything the theme validation rejects (file types, links, licenses, CSS and SVG references), applied to the whole pack;
+- a font whose license file, as the intent names it, is not in the font's directory, because adoption copies only the files the intent names;
 - a file below `variants/` that belongs to no backend declared native;
 - `variant: native` without `variants/<backend>/theme.yaml`, `variant: mapped` with a gap, and `variant: drafted` without a gap;
 - a `contract` that differs from the adapter's;

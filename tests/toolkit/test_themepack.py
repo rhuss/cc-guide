@@ -1659,6 +1659,22 @@ def test_a_font_without_a_license_fails(packs):
     assert check(packs / "antora-only") == ["intent.yaml:fonts.body.license: font Karla has no license file"]
 
 
+@pytest.mark.parametrize("name", ["mkdocs-only", "antora-only"])
+def test_a_license_the_intent_names_elsewhere_fails(name, packs, tmp_path):
+    # Adoption copies only what the intent names, so the license next to the font would be
+    # missing in the guide. A native pack fails too: other formats adopt it through its intent.
+    (packs / name / "LICENSES").mkdir()
+    shutil.copy(packs / name / "fonts" / "Karla-OFL.txt", packs / name / "LICENSES" / "OFL.txt")
+    edit(packs / name / "intent.yaml", lambda d: [f.update(license="LICENSES/OFL.txt") for f in d["fonts"].values()])
+    assert check(packs / name) == [
+        "intent.yaml:fonts: font Karla-VF.woff2 has no license file next to it that the intent names"]
+    with pytest.raises(themepack.PackError, match="next to it that the intent names"):
+        themepack.build_index(packs, tmp_path / "out")
+    # The license of another font in the same directory does not count.
+    edit(packs / name / "intent.yaml", lambda d: d["fonts"]["code"].update(license="fonts/Karla-OFL.txt"))
+    assert len(check(packs / name)) == 1
+
+
 def test_native_without_a_variant(packs):
     shutil.rmtree(packs / "both" / "variants" / "antora")
     assert check(packs / "both") == [

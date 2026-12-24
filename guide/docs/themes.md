@@ -8,6 +8,8 @@ Themes need toolkit 0.10.0 or later. `/guide:evolve --theme` offers the refresh.
 
 ## Give a guide its own look
 
+In an Antora guide, first remove `theme` and `color` from the `branding` block of `guide.yaml`. A guide cannot have them together with a project theme, and `/guide:create` writes `theme: neutral` when you choose no pack. To start from the look the guide has now, run `/guide:evolve --theme` instead; it moves both settings into a project theme (see [Moving from `branding.theme` and `branding.color`](#moving-from-brandingtheme-and-brandingcolor)).
+
 Create `theme/theme.yaml` in the guide project. This is a complete theme for an Antora guide:
 
 ```yaml
@@ -85,7 +87,7 @@ alternate: {page_background: "#171c2b", text: "#e3e6ee"}
 
 Font files are part of the guide project. `.woff2`, `.woff`, `.ttf`, and `.otf` work, as variable or static fonts. `weight` is one integer, or `[first, last]` for a variable font. A static family lists one entry per file.
 
-- Every font needs a license file next to it, named in `license`. The license is published with the site, as the SIL Open Font License requires.
+- Every font needs a license file next to it (in the same directory), named in `license`. The license is published with the site, as the SIL Open Font License requires.
 - A font given as a URL fails validation.
 - When a theme sets at least one font, the site requests no font from a third party. Antora drops its Google Fonts links, and Material's font loading is turned off. A heading font you leave out falls back to the body font; a body or code font falls back to the reader's system fonts.
 - When a theme sets no font, the backend loads its fonts as it does today.
