@@ -58,7 +58,8 @@ branding: [logo_text, wordmark, logo, logo_alt, footer, favicon, color, theme]
 
 # Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
 # from a theme pack's design intent: `from` names the intent role, `shade` a channel
-# factor, `contrast` the option it must be readable on, `default` today's color of the
+# factor, `contrast` the option it must be readable on (for a background: the option that
+# must be readable on it), `default` today's color of the
 # pinned UI bundle (css/site.css). A theme works only with the same `contract` number.
 # How each option reaches the pages: branding/contract.yaml, theme_selectors.
 theme:
@@ -72,4 +73,4 @@ theme:
     accent_hover: {from: accent, shade: 0.75, default: "#004d99"}
     page_background: {from: page_background, default: "#ffffff"}
     text: {from: text, contrast: page_background, default: "#151515"}
-    sidebar_background: {from: surface, default: "#f2f2f2"}
+    sidebar_background: {from: surface, contrast: text, default: "#f2f2f2"}

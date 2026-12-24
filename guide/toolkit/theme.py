@@ -931,6 +931,11 @@ def contrast(a: str, b: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
+def _is_background(name: str) -> bool:
+    """Whether the text of a contrast pair is the other option (sidebar_background)."""
+    return name.endswith("_background")
+
+
 def _ratio(value: float) -> str:
     """A ratio for messages, rounded down, so a failing one never reads as 4.5:1."""
     return f"{math.floor(value * 10) / 10}:1"
@@ -1013,8 +1018,9 @@ def _warnings(root: Path, theme: Theme, adapter: AdapterTheme) -> Pairs:
             back = adapter.colors[option.contrast]
             pair = values.get(name, option.default_in(scheme)), values.get(back.name, back.default_in(scheme))
             if None not in pair and (ratio := contrast(*pair)) < MIN_CONTRAST:
+                front, behind = (back.name, name) if _is_background(name) else (name, back.name)
                 out.append((f"{THEME_FILE}:{key}.{name}",
-                            f"contrast {_ratio(ratio)} of {name} on {back.name} is below {MIN_CONTRAST}:1"))
+                            f"contrast {_ratio(ratio)} of {front} on {behind} is below {MIN_CONTRAST}:1"))
     if adapter.format == "mkdocs":
         own = _read_mapping(Path(root) / "mkdocs.yml", _LenientLoader).get("theme")
         for key, replaced in (("palette", sets_palette(theme)), ("font", bool(theme.fonts))):
@@ -1191,7 +1197,14 @@ def _map_colors(colors: dict, scheme: str, adapter: AdapterTheme) -> tuple[dict[
             ratio = contrast(values[name], values[option.contrast])
             if ratio < MIN_CONTRAST:
                 unreadable.append(name)
-                gaps.append(Gap(name, f"contrast {_ratio(ratio)} on {option.contrast}", values[name]))
+                word = "with" if _is_background(name) else "on"
+                gaps.append(Gap(name, f"contrast {_ratio(ratio)} {word} {option.contrast}", values[name]))
+    # A background was judged with the pack's text. When that text is open, the background is
+    # too: a new text may be readable on the page and not on it.
+    for name, option in adapter.colors.items():
+        if name in values and name not in unreadable and option.contrast in unreadable:
+            gaps.append(Gap(name, f"{option.contrast} is open", values[name]))
+            unreadable.append(name)
     sources = {adapter.colors[name].source for name in unreadable}
     for name, option in adapter.colors.items():
         # A shade of an unreadable color goes as well: unset, it follows the color that fills

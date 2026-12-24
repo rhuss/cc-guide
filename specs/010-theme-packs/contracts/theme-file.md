@@ -71,7 +71,7 @@ Values the table does not list are reported in the same form, for example `must 
 
 Warnings print as `<location>: warning: <message>` and never fail:
 
-- contrast below 4.5:1 for text on page background, header text on header background, and accent on page background, per scheme: `contrast <r>:1 of <a> on <b> is below 4.5:1`. Unset values use the adapter's `default`, in a dark scheme `default_dark` when the adapter has it.
+- contrast below 4.5:1 for text on page background, header text on header background, accent on page background, and text on `sidebar_background` or `code_background`, per scheme: `contrast <r>:1 of <a> on <b> is below 4.5:1`. Unset values use the adapter's `default`, in a dark scheme `default_dark` when the adapter has it.
 - MkDocs: `mkdocs.yml:theme.palette: replaced by the project theme` (also `theme.font`).
 - Antora: the shadowing warning of spec 002 for files in `ui/supplemental/theme/`.
 

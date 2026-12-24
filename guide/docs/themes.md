@@ -116,7 +116,7 @@ The band shows the guide's logo when it has one. Otherwise it shows the guide ti
 - an SVG file with `<script>`, `<foreignObject>`, an `on...` attribute, elements inside `<style>`, or a reference that leaves the file or `theme/`;
 - a file named `guide-theme.css`, the name of the generated stylesheet.
 
-A color pair below a contrast of 4.5:1 is a warning, not an error: text on page background, header text on header background, and links on page background. For a color you leave out, the check takes the backend's own color of the scheme.
+A color pair below a contrast of 4.5:1 is a warning, not an error: text on page background, header text on header background, links on page background, and text on the sidebar (Antora) or on code blocks (MkDocs and gfm). For a color you leave out, the check takes the backend's own color of the scheme.
 
 ```bash
 uv run tools/guide/theme.py validate
@@ -220,7 +220,7 @@ The **manifest** names the pack (`name`, `title`, `description`, `version`, `aut
 
 The **design intent** describes the look without naming a backend. It has seven color roles (`header_background`, `header_text`, `accent`, `rule`, `page_background`, `text`, `surface`), three fonts, a scheme, an optional second scheme, and a short description. All roles and fonts are required. `surface` is the background of secondary areas, such as the sidebar and code blocks.
 
-Each adapter states in `adapter.yaml` which role an option comes from, so the same intent always gives the same theme. An option is left open when its color misses 4.5:1 against the background it is shown on.
+Each adapter states in `adapter.yaml` which role an option comes from, so the same intent always gives the same theme. An option is left open when its color misses 4.5:1 against the background it is shown on, and the sidebar or code block background when the text on it does or is left open itself.
 
 A native variant is a project theme as described above. It refers to shared fonts as `fonts/<file>`. When an adapter's theme contract changes, variants written for the old one are no longer used; adoption then offers the mapping instead.
 

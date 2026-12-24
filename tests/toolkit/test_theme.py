@@ -26,7 +26,8 @@ OPTIONS = {
 SOURCES = {"header_background": "header_background", "header_text": "header_text", "header_rule": "rule",
            "accent": "accent", "accent_hover": "accent", "page_background": "page_background", "text": "text",
            "sidebar_background": "surface", "code_background": "surface"}
-CONTRAST = {"header_text": "header_background", "accent": "page_background", "text": "page_background"}
+CONTRAST = {"header_text": "header_background", "accent": "page_background", "text": "page_background",
+            "sidebar_background": "text", "code_background": "text"}
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -592,16 +593,25 @@ def test_contrast_warnings(tmp_path):
     assert warnings == [        # unset values come from the adapter's defaults
         ("theme/theme.yaml:colors.header_text", "contrast 1.4:1 of header_text on header_background is below 4.5:1"),
         ("theme/theme.yaml:colors.accent", "contrast 2.2:1 of accent on page_background is below 4.5:1"),
-        ("theme/theme.yaml:colors.text", "contrast 4.4:1 of text on page_background is below 4.5:1")]
+        ("theme/theme.yaml:colors.text", "contrast 4.4:1 of text on page_background is below 4.5:1"),
+        ("theme/theme.yaml:colors.sidebar_background", "contrast 4.0:1 of text on sidebar_background is below 4.5:1")]
+
+
+@pytest.mark.parametrize("fmt,option", [("antora", "sidebar_background"), ("mkdocs", "code_background"),
+                                        ("gfm", "code_background")])
+def test_text_must_be_readable_on_the_surface_too(fmt, option, tmp_path):
+    root = make_guide(tmp_path, fmt, colors={"text": "#151515", option: "#1b1f27"})
+    assert theme.check_guide(root) == ([], [
+        (f"theme/theme.yaml:colors.{option}", f"contrast 1.1:1 of text on {option} is below 4.5:1")])
 
 
 def test_contrast_is_checked_per_scheme(tmp_path):
     # The unset link color of the dark scheme is Material's, which can be read on this page.
     root = make_guide(tmp_path, "mkdocs", alternate={"text": "#222222", "page_background": "#111111"})
-    assert contrast_warnings(root) == ["alternate.text"]
+    assert contrast_warnings(root) == ["alternate.text", "alternate.code_background"]
     path = root / "theme" / "theme.yaml"
     path.write_text(path.read_text().replace("alternate:\n", "alternate:\n  accent: '#223366'\n"))
-    assert contrast_warnings(root) == ["alternate.accent", "alternate.text"]
+    assert contrast_warnings(root) == ["alternate.accent", "alternate.text", "alternate.code_background"]
 
 
 def contrast_warnings(root: Path) -> list[str]:
@@ -615,12 +625,12 @@ def test_unset_colors_of_a_dark_scheme_come_from_the_backends_dark_scheme(tmp_pa
     make = lambda **kw: (root / "theme" / "theme.yaml").write_text(yaml.safe_dump(  # noqa: E731
         {**yaml.safe_load((THEMES / "plain/mkdocs/theme.yaml").read_text()), **kw}))
     make(scheme="dark", colors={"text": "#222222"}, alternate={})
-    assert contrast_warnings(root) == ["colors.text"]
+    assert contrast_warnings(root) == ["colors.text", "colors.code_background"]
     # The second scheme is the other one: dark next to a light default ...
     make(scheme="light", colors={"text": "#222222"}, alternate={"text": "#e3e6ee"})
     assert contrast_warnings(root) == []
     make(scheme="light", colors={"text": "#e3e6ee"}, alternate={"text": "#222222"})
-    assert contrast_warnings(root) == ["colors.text", "alternate.text"]
+    assert contrast_warnings(root) == ["colors.text", "colors.code_background", "alternate.text", "alternate.code_background"]
     # ... and light next to a dark default.
     make(scheme="dark", colors={"text": "#e3e6ee"}, alternate={"text": "#222222"})
     assert contrast_warnings(root) == []
@@ -629,7 +639,7 @@ def test_unset_colors_of_a_dark_scheme_come_from_the_backends_dark_scheme(tmp_pa
 def test_a_backend_without_a_dark_scheme_keeps_its_page(tmp_path):
     # `scheme: dark` does not darken an Antora page the theme leaves as it is.
     root = make_guide(tmp_path, "antora", scheme="dark", colors={"text": "#e3e6ee"})
-    assert contrast_warnings(root) == ["colors.text"]
+    assert contrast_warnings(root) == ["colors.text", "colors.sidebar_background"]
 
 
 def test_mkdocs_palette_and_font_are_replaced(tmp_path):
@@ -925,7 +935,31 @@ def test_gaps_of_the_second_scheme():
     raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())
     raw["alternate"]["text"] = "#443322"
     _, gaps = theme.map_intent(intent_of("both", alternate=raw["alternate"]), adapter("mkdocs"))
-    assert [(gap.option, gap.value) for gap in gaps] == [("alternate.text", "#443322")]
+    assert [(gap.option, gap.value) for gap in gaps] == [("alternate.text", "#443322"),
+                                                         ("alternate.code_background", "#2c211e")]
+
+
+@pytest.mark.parametrize("fmt,option", [("antora", "sidebar_background"), ("mkdocs", "code_background"),
+                                        ("gfm", "code_background")])
+def test_a_dark_surface_on_a_light_page_is_a_gap(fmt, option):
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())["colors"]
+    mapped, gaps = theme.map_intent(intent_of("both", colors={**raw, "surface": "#1b1f27"}), adapter(fmt))
+    assert gaps == [theme.Gap(option, "contrast 1.0:1 with text", "#1b1f27")]
+    assert set(mapped.colors) == OPTIONS[fmt] - {option}
+
+
+@pytest.mark.parametrize("surface,reason", [
+    ("#f6f1ee", "contrast 1.6:1 with text"),
+    ("#333333", "text is open"),            # pale text reads well on it, but no text does there and on a white page
+])
+def test_the_surface_is_open_together_with_the_text(surface, reason):
+    # Left open, both take the backend's colors, which go together.
+    raw = yaml.safe_load((PACKS / "both" / "intent.yaml").read_text())["colors"]
+    changed = {**raw, "text": "#c0c0c0", "surface": surface}
+    mapped, gaps = theme.map_intent(intent_of("both", colors=changed), adapter("gfm"))
+    assert [gap.option for gap in gaps] == ["text", "code_background"]
+    assert gaps[1] == theme.Gap("code_background", reason, surface)
+    assert not {"text", "code_background"} & set(mapped.colors)
 
 
 @pytest.mark.parametrize("change,problem", [

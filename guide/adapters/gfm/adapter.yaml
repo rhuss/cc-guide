@@ -76,7 +76,8 @@ branding: []
 
 # Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
 # from a theme pack's design intent: `from` names the intent role, `shade` a channel
-# factor, `contrast` the option it must be readable on, `default` today's color of
+# factor, `contrast` the option it must be readable on (for a background: the option that
+# must be readable on it), `default` today's color of
 # pandoc/page.css (links: the browser's). They shape the locally rendered view and the PDF;
 # GitHub's own rendering of the pages cannot be themed.
 theme:
@@ -87,4 +88,4 @@ theme:
     accent_hover: {from: accent, shade: 0.75, default: "#0000ee"}
     page_background: {from: page_background, default: "#ffffff"}
     text: {from: text, contrast: page_background, default: "#1f2328"}
-    code_background: {from: surface, default: "#f6f8fa"}
+    code_background: {from: surface, contrast: text, default: "#f6f8fa"}

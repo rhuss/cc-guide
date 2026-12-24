@@ -60,7 +60,8 @@ branding: []
 
 # Project theme options (specs/010-theme-packs/contracts/adapter-theme.md) and the mapping
 # from a theme pack's design intent: `from` names the intent role, `shade` a channel
-# factor, `contrast` the option it must be readable on, `default` today's color of the
+# factor, `contrast` the option it must be readable on (for a background: the option that
+# must be readable on it), `default` today's color of the
 # Material default palette. A theme works only with the same `contract` number.
 # `default_dark` is the same for a dark scheme, from Material's `slate` (an unset link color
 # is the one tools/guide/mkdocs_macros.py sets). `alternate: true`: a theme may describe a second scheme (light and dark with a toggle).
@@ -75,4 +76,4 @@ theme:
     accent_hover: {from: accent, shade: 0.75, default: "#526cfe", default_dark: "#526cfe"}
     page_background: {from: page_background, default: "#ffffff", default_dark: "#1e2129"}
     text: {from: text, contrast: page_background, default: "#212121", default_dark: "#bfc1c6"}
-    code_background: {from: surface, default: "#f5f5f5", default_dark: "#272a35"}
+    code_background: {from: surface, contrast: text, default: "#f5f5f5", default_dark: "#272a35"}

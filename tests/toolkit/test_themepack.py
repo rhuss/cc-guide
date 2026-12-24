@@ -1469,9 +1469,13 @@ def test_fill_the_second_scheme(guide, tmp_path, packs):
         edit(pack / "pack.yaml", lambda d: d["backends"]["mkdocs"].update(variant="drafted"))
     root = guide("mkdocs")
     staged = put(root, "both", tmp_path, next_catalog(packs, tmp_path, change=darken))
-    assert staged.fillable == ["alternate.text"]
-    themepack.apply(themepack.fill(staged.dir, {"alternate.text": "#eeddcc"}).dir)
-    assert theme.load(root).alternate["text"] == "#eeddcc"
+    assert staged.fillable == ["alternate.text", "alternate.code_background"]     # judged with the pack's text
+    # With a readable text, the pack's own surface can come back.
+    filled = themepack.fill(staged.dir, {"alternate.text": "#eeddcc", "alternate.code_background": "#2c211e"})
+    assert themepack.stage_warnings(filled) == []
+    themepack.apply(filled.dir)
+    second = theme.load(root).alternate
+    assert (second["text"], second["code_background"]) == ("#eeddcc", "#2c211e")
 
 
 def test_a_drafted_update_shows_the_current_value_next_to_the_draft(draft, tmp_path, packs):
