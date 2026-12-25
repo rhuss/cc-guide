@@ -24,6 +24,7 @@
 - Inputs are hints, never proof. Registered inputs: {{INPUTS}}. Content derived from a confidential input ({{CONFIDENTIAL_INPUTS}}) appears only on internal pages.
 - Shareable pages never contain: {{CONFIDENTIAL_TERMS}}, text matching {{CONFIDENTIAL_PATTERNS}}, or links into the internal part ({{INTERNAL_ROOT}}).
 - No em dash or en dash characters in any file.
+- The reader is always "you", never a named character. Names of example users appear only in paths, commands, and output (`/home/dev`), not in a story that the page tells about them ("`dev` runs the installer"). A brief that asks for one connected example gets it with the reader in it: "Suppose that you work on three projects".
 - References to upstream issues, pull requests, and tickets are always links (`style-rules.md` has the forms), never plain `#<n>` or `owner/repo#<n>`. Which sources a page may cite (`url:` entries) and how it writes a reference are separate questions: a rule about sourcing never turns a link into plain text.
 {{FORMAT_RULES}}
 - Admonitions: only NOTE, TIP, IMPORTANT, WARNING, CAUTION, with their fixed meanings (see `page-procedure.md`).

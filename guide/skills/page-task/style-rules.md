@@ -7,7 +7,7 @@ These rules apply when cc-prose is not installed (FR-003a). With cc-prose, the s
 - No em dash or en dash characters. Use commas, parentheses, or separate sentences.
 - One idea per sentence. Most sentences stay under 25 words; split longer ones.
 - Active voice with a clear actor: "The installer creates the namespace", not "The namespace is created".
-- Address the reader as "you" in task pages; describe the system in the third person in concept pages.
+- Address the reader as "you" in task pages; describe the system in the third person in concept pages. The reader is never a named character: names of example users appear only in paths, commands, and output.
 - Name things exactly as the source does (file names, keys, targets, flags), in code formatting.
 - References to upstream issues, pull requests, and tickets are always links, never plain `#<n>` or `owner/repo#<n>`. AsciiDoc: `https://github.com/<owner>/<repo>/pull/<n>[<repo>#<n>]`; Markdown (mkdocs, gfm): `[<repo>#<n>](https://github.com/<owner>/<repo>/pull/<n>)`; an issue uses `/issues/<n>`. This does not depend on whether the page cites the pull request as a `url:` source: the source block decides where a fact comes from, the link is how the reference is written. A reference inside a quoted tool message stays in backticks. `make check` reports plain references (rule `plain-ref`).
 - Define a term at its first use on a page, or link to the page that defines it. A definition says what the thing does for the reader; it never explains a name with the same name or with the repository, recipe, or directory that contains it (`overview-contract.md` has the four tests).
